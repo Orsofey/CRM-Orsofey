@@ -1,17 +1,10 @@
----
 meta:
   environment: python
   toolchain:
     name: pip
-    version: 3.11
+    version: "3.11"
 build:
   requirementsPath: requirements.txt
-  useCache: true
 run:
-  scriptName: app.py
-  command: null
+  command: python -m bot.main
   persistenceMount: /data
-  containerPort: 80
-  russianTrustedCa: false
-  singleton: true
-  zeroDowntime: false
