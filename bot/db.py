@@ -1,0 +1,323 @@
+import json, os, re, time
+import aiosqlite
+from .config import cfg
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS users(
+  id INTEGER PRIMARY KEY, username TEXT, first_name TEXT,
+  source TEXT, created_at INTEGER,
+  gift_at INTEGER, tested_at INTEGER, paid_until INTEGER,
+  f_test INTEGER DEFAULT 0, f_feedback INTEGER DEFAULT 0, f_final INTEGER DEFAULT 0,
+  blocked INTEGER DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS payments(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, amount INTEGER, currency TEXT,
+  charge_id TEXT, recurring INTEGER, expires_at INTEGER, created_at INTEGER
+);
+CREATE TABLE IF NOT EXISTS feedback(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, text TEXT, created_at INTEGER
+);
+CREATE TABLE IF NOT EXISTS events(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, type TEXT, meta TEXT, created_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS ix_events_user ON events(user_id, created_at);
+CREATE INDEX IF NOT EXISTS ix_events_type ON events(type, created_at);
+CREATE TABLE IF NOT EXISTS content(
+  code TEXT PRIMARY KEY, platform TEXT, kind TEXT, title TEXT, url TEXT, keyword TEXT,
+  views INTEGER DEFAULT 0, views_at INTEGER, published_at INTEGER, created_at INTEGER
+);
+CREATE TABLE IF NOT EXISTS notes(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, text TEXT, created_at INTEGER
+);
+CREATE TABLE IF NOT EXISTS sales(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, product TEXT, amount REAL, currency TEXT,
+  note TEXT, created_at INTEGER
+);
+CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT);
+"""
+
+# Колонки, которых не было в первой версии бота, — добавляются к старой базе автоматически
+USER_COLUMNS = {
+    "platform": "TEXT", "source_first": "TEXT",
+    "subscribed_at": "INTEGER", "download_at": "INTEGER", "offer_at": "INTEGER", "paid_at": "INTEGER",
+    "last_seen": "INTEGER", "r_start": "INTEGER DEFAULT 0", "r_download": "INTEGER DEFAULT 0",
+    "lead_status": "TEXT", "lead_at": "INTEGER",
+}
+
+# Колонки контента для автоподгрузки из соцсетей
+CONTENT_COLUMNS = {"ext_id": "TEXT", "likes": "INTEGER DEFAULT 0", "comments": "INTEGER DEFAULT 0", "synced": "TEXT"}
+
+# ---------- Этапы воронки (по порядку) ----------
+STAGES = [
+    ("start", "Зашёл в бота", "created_at"),
+    ("subscribed", "Подписался на канал", "subscribed_at"),
+    ("gift", "Получил лид-магнит", "gift_at"),
+    ("test", "Нажал «Протестировать»", "tested_at"),
+    ("download", "Перешёл к скачиванию", "download_at"),
+    ("offer", "Открыл подписку", "offer_at"),
+    ("paid", "Оплатил", "paid_at"),
+]
+STAGE_COL = {k: c for k, _, c in STAGES}
+STAGE_NAME = {k: n for k, n, _ in STAGES}
+# Чего человек НЕ сделал, если застрял на этапе
+NEXT_STEP = {
+    "start": "не подписался на канал",
+    "subscribed": "не забрал лид-магнит",
+    "gift": "не нажал «Протестировать»",
+    "test": "не перешёл к скачиванию",
+    "download": "не открыл подписку",
+    "offer": "не оплатил",
+}
+
+# Личная работа (переписка → созвон → сделка)
+LEAD_STATUSES = [
+    ("request", "Заявка"), ("dialog", "Переписка"), ("call", "Созвон"), ("won", "Оплачено"), ("lost", "Отказ"),
+]
+LEAD_NAME = dict(LEAD_STATUSES)
+
+PRODUCTS = {"agent": "Подписка на Агента", "automation": "Автоматизация под бизнес", "other": "Другое"}
+
+DEFAULT_SETTINGS = {
+    "rem_start": "1", "rem_test": "1", "rem_download": "1", "rem_feedback": "1", "rem_final": "1",
+    "report_on": "1", "channel_id": "", "channel_title": "", "channel_url": "",
+    "yt_channel": "", "yt_api_key": "", "vk_owner": "", "vk_token": "",
+}
+
+# ---------- Метки источников ----------
+# yt_v12 — ролик YouTube, yts_v12_3 — шортс YouTube, tt_ / ig_ / vk_ / vkc_ — TikTok, Instagram, VK, клипы VK,
+# vkp_ — пост VK, tg_ — пост в Telegram, *_bio — ссылка в профиле. Старые yt01 / s03 / tg01 / tt01 тоже понимаются.
+PREFIX = {
+    "yts": ("YouTube", "Шортс"), "yt": ("YouTube", "Видео"), "s": ("YouTube", "Шортс"),
+    "tt": ("TikTok", "Шортс"), "ig": ("Instagram", "Reels"), "insta": ("Instagram", "Reels"),
+    "vkc": ("VK", "Клип"), "vkp": ("VK", "Пост"), "vk": ("VK", "Видео"),
+    "tg": ("Telegram", "Пост"),
+}
+PLATFORMS = ["YouTube", "TikTok", "Instagram", "VK", "Telegram", "Другое", "Без метки"]
+
+
+def parse_code(code: str | None) -> tuple[str, str]:
+    """Метка → (платформа, формат)."""
+    if not code or code == "direct":
+        return "Без метки", "—"
+    c = code.lower()
+    m = re.match(r"[a-z]+", c)
+    prefix = m.group(0) if m else ""
+    plat, kind = PREFIX.get(prefix, ("Другое", "—"))
+    if c.endswith("_bio") or c.endswith("-bio"):
+        kind = "Ссылка в профиле"
+    return plat, kind
+
+
+def clean_code(code: str | None) -> str | None:
+    if not code:
+        return None
+    code = re.sub(r"[^A-Za-z0-9_\-]", "", code)[:64]
+    return code or None
+
+
+def now() -> int:
+    return int(time.time())
+
+
+# ---------- Подключение ----------
+async def connect() -> aiosqlite.Connection:
+    os.makedirs(os.path.dirname(cfg.db_path) or ".", exist_ok=True)
+    db = await aiosqlite.connect(cfg.db_path)
+    db.row_factory = aiosqlite.Row
+    await db.executescript(SCHEMA)
+    await migrate(db)
+    await db.commit()
+    return db
+
+
+async def migrate(db):
+    cur = await db.execute("PRAGMA table_info(users)")
+    have = {r[1] for r in await cur.fetchall()}
+    for col, typ in USER_COLUMNS.items():
+        if col not in have:
+            await db.execute(f"ALTER TABLE users ADD COLUMN {col} {typ}")
+    cur = await db.execute("PRAGMA table_info(content)")
+    have = {r[1] for r in await cur.fetchall()}
+    for col, typ in CONTENT_COLUMNS.items():
+        if col not in have:
+            await db.execute(f"ALTER TABLE content ADD COLUMN {col} {typ}")
+    await db.execute("CREATE INDEX IF NOT EXISTS ix_content_ext ON content(ext_id)")
+    # старым записям — платформу по метке и «первый источник»
+    cur = await db.execute("SELECT id, source FROM users WHERE platform IS NULL")
+    for uid, src in await cur.fetchall():
+        await db.execute("UPDATE users SET platform=?, source_first=COALESCE(source_first, source) WHERE id=?",
+                         (parse_code(src)[0], uid))
+    # первые оплаты из старой таблицы payments
+    await db.execute("UPDATE users SET paid_at=(SELECT MIN(created_at) FROM payments p WHERE p.user_id=users.id) "
+                     "WHERE paid_at IS NULL AND EXISTS(SELECT 1 FROM payments p WHERE p.user_id=users.id)")
+    for k, v in DEFAULT_SETTINGS.items():
+        await db.execute("INSERT OR IGNORE INTO settings(key, value) VALUES(?,?)", (k, v))
+
+
+# ---------- Настройки ----------
+async def get_settings(db) -> dict:
+    cur = await db.execute("SELECT key, value FROM settings")
+    out = dict(DEFAULT_SETTINGS)
+    out.update({k: v for k, v in await cur.fetchall()})
+    return out
+
+
+async def get_setting(db, key: str, default: str = "") -> str:
+    cur = await db.execute("SELECT value FROM settings WHERE key=?", (key,))
+    r = await cur.fetchone()
+    return r[0] if r and r[0] is not None else DEFAULT_SETTINGS.get(key, default)
+
+
+async def set_setting(db, key: str, value):
+    await db.execute("INSERT INTO settings(key, value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                     (key, "" if value is None else str(value)))
+    await db.commit()
+
+
+# ---------- Пользователи и события ----------
+async def log_event(db, user_id: int, type_: str, meta: dict | None = None, commit: bool = True):
+    await db.execute("INSERT INTO events(user_id, type, meta, created_at) VALUES(?,?,?,?)",
+                     (user_id, type_, json.dumps(meta, ensure_ascii=False) if meta else None, now()))
+    await db.execute("UPDATE users SET last_seen=? WHERE id=?", (now(), user_id))
+    if commit:
+        await db.commit()
+
+
+async def ensure_content(db, code: str | None):
+    """Неизвестная метка сама появляется во вкладке «Контент» — останется дописать название и просмотры."""
+    if not code or code == "direct":
+        return
+    plat, kind = parse_code(code)
+    await db.execute("INSERT OR IGNORE INTO content(code, platform, kind, title, created_at) VALUES(?,?,?,?,?)",
+                     (code, plat, kind, "", now()))
+
+
+async def upsert_user(db, u, source: str | None):
+    """Создать/обновить человека. source — метка из ссылки ?start=…; первая метка не перезаписывается."""
+    source = clean_code(source)
+    cur = await db.execute("SELECT source FROM users WHERE id=?", (u.id,))
+    row = await cur.fetchone()
+    if row is None:
+        src = source or "direct"
+        await db.execute(
+            "INSERT INTO users(id, username, first_name, source, source_first, platform, created_at, last_seen) "
+            "VALUES(?,?,?,?,?,?,?,?)",
+            (u.id, u.username, u.first_name, src, src, parse_code(src)[0], now(), now()))
+        await ensure_content(db, source)
+        await db.commit()
+        return True
+    await db.execute("UPDATE users SET username=?, first_name=?, blocked=0 WHERE id=?", (u.username, u.first_name, u.id))
+    # пришёл «без метки» или по ссылке из профиля, а теперь — с конкретного ролика: уточняем источник
+    if source and (row[0] in (None, "direct") or str(row[0]).endswith("_bio")) and source != row[0]:
+        await set_source(db, u.id, source, commit=False)
+    await db.commit()
+    return False
+
+
+async def set_source(db, user_id: int, code: str, commit: bool = True):
+    await db.execute("UPDATE users SET source=?, platform=? WHERE id=?", (code, parse_code(code)[0], user_id))
+    await ensure_content(db, code)
+    if commit:
+        await db.commit()
+
+
+async def mark(db, user_id: int, field: str, value=None):
+    assert field in {"gift_at", "tested_at", "paid_until", "f_test", "f_feedback", "f_final", "blocked",
+                     "subscribed_at", "download_at", "offer_at", "paid_at", "r_start", "r_download"}
+    await db.execute(f"UPDATE users SET {field}=? WHERE id=?", (now() if value is None else value, user_id))
+    await db.commit()
+
+
+async def stage(db, user_id: int, key: str, meta: dict | None = None):
+    """Человек дошёл до этапа: пишем время первого достижения + событие в историю."""
+    col = STAGE_COL[key]
+    await db.execute(f"UPDATE users SET {col}=COALESCE({col}, ?) WHERE id=?", (now(), user_id))
+    await log_event(db, user_id, key, meta)
+
+
+async def set_blocked(db, user_id: int, blocked: bool):
+    cur = await db.execute("SELECT blocked FROM users WHERE id=?", (user_id,))
+    r = await cur.fetchone()
+    if r is None or bool(r[0]) == blocked:
+        return
+    await db.execute("UPDATE users SET blocked=? WHERE id=?", (1 if blocked else 0, user_id))
+    await log_event(db, user_id, "blocked" if blocked else "unblocked")
+
+
+async def get_user(db, user_id: int):
+    cur = await db.execute("SELECT * FROM users WHERE id=?", (user_id,))
+    return await cur.fetchone()
+
+
+async def add_payment(db, user_id, amount, currency, charge_id, recurring, expires_at):
+    await db.execute("INSERT INTO payments(user_id, amount, currency, charge_id, recurring, expires_at, created_at) VALUES(?,?,?,?,?,?,?)",
+                     (user_id, amount, currency, charge_id, int(bool(recurring)), expires_at, now()))
+    await db.commit()
+    await stage(db, user_id, "paid", {"amount": amount, "currency": currency, "recurring": bool(recurring)})
+
+
+async def add_feedback(db, user_id, text):
+    await db.execute("INSERT INTO feedback(user_id, text, created_at) VALUES(?,?,?)", (user_id, text, now()))
+    await log_event(db, user_id, "user_msg", {"text": text[:2000]})
+
+
+async def set_lead(db, user_id: int, status: str, by: str = "admin"):
+    assert status in LEAD_NAME
+    await db.execute("UPDATE users SET lead_status=?, lead_at=? WHERE id=?", (status, now(), user_id))
+    await log_event(db, user_id, "lead", {"status": status, "by": by})
+
+
+async def add_note(db, user_id: int, text: str):
+    await db.execute("INSERT INTO notes(user_id, text, created_at) VALUES(?,?,?)", (user_id, text, now()))
+    await db.commit()
+
+
+async def add_sale(db, user_id: int, product: str, amount: float, currency: str = "RUB", note: str = ""):
+    product = product if product in PRODUCTS else "other"
+    await db.execute("INSERT INTO sales(user_id, product, amount, currency, note, created_at) VALUES(?,?,?,?,?,?)",
+                     (user_id, product, amount, currency, note, now()))
+    await log_event(db, user_id, "sale", {"product": product, "amount": amount, "currency": currency, "note": note},
+                    commit=False)
+    if product == "agent":
+        await db.execute("UPDATE users SET paid_at=COALESCE(paid_at, ?) WHERE id=?", (now(), user_id))
+    else:
+        await db.execute("UPDATE users SET lead_status='won', lead_at=? WHERE id=?", (now(), user_id))
+    await db.commit()
+
+
+async def content_by_keyword(db, text: str) -> str | None:
+    """Кодовое слово из шортса («напиши АГЕНТ12 в бота») → метка ролика."""
+    t = (text or "").strip().upper()
+    if not t or len(t) > 80:
+        return None
+    cur = await db.execute("SELECT code, keyword FROM content WHERE keyword IS NOT NULL AND keyword != ''")
+    words = set(re.findall(r"[\wА-ЯЁ]+", t))
+    for code, kw in await cur.fetchall():
+        k = kw.strip().upper()
+        if k and (t == k or k in words):
+            return code
+    return None
+
+
+async def stats(db) -> dict:
+    """Короткая статистика для команды /stats."""
+    q = lambda sql: db.execute(sql)
+    out = {}
+    for key, sql in {
+        "users": "SELECT COUNT(*) FROM users",
+        "subscribed": "SELECT COUNT(*) FROM users WHERE subscribed_at IS NOT NULL",
+        "gift": "SELECT COUNT(*) FROM users WHERE gift_at IS NOT NULL",
+        "tested": "SELECT COUNT(*) FROM users WHERE tested_at IS NOT NULL",
+        "download": "SELECT COUNT(*) FROM users WHERE download_at IS NOT NULL",
+        "paid": "SELECT COUNT(*) FROM users WHERE paid_at IS NOT NULL",
+        "paid_now": f"SELECT COUNT(*) FROM users WHERE paid_until > {now()}",
+        "payments": "SELECT COUNT(*) FROM payments",
+        "stars": "SELECT COALESCE(SUM(amount),0) FROM payments WHERE currency='XTR'",
+        "rub": "SELECT COALESCE(SUM(amount),0) FROM sales WHERE currency='RUB'",
+        "blocked": "SELECT COUNT(*) FROM users WHERE blocked=1",
+    }.items():
+        out[key] = (await (await q(sql)).fetchone())[0]
+    cur = await db.execute("SELECT platform, COUNT(*) c, SUM(gift_at IS NOT NULL) g, SUM(tested_at IS NOT NULL) t, "
+                           "SUM(paid_at IS NOT NULL) p FROM users GROUP BY platform ORDER BY c DESC")
+    out["by_platform"] = [dict(r) for r in await cur.fetchall()]
+    return out
