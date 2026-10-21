@@ -1,0 +1,438 @@
+"""Кросспостинг: одно видео → все соцсети.
+
+Авто: Telegram-канал (бот публикует сам), Instagram Reels (через подключённый Instagram, видео Meta забирает по ссылке).
+Полуавто: YouTube, TikTok, VK — без аудита их API публикуют только приватно, поэтому CRM готовит видео и подписи,
+присылает всё в Telegram, а опубликованный ролик сама находит при синхронизации (по метке или кодовому слову).
+"""
+import json, logging, os, re, secrets, time
+from . import db as dbm, runtime, social
+from .config import cfg
+
+log = logging.getLogger(__name__)
+TG_MAX = 50 * 1024 * 1024          # бот может отправить файл до 50 МБ
+IG_TIMEOUT = 40 * 60               # сколько ждать, пока Instagram обработает видео
+
+PLATFORMS = {
+    "yt": {"name": "YouTube", "short": "yts", "long": "yt"},
+    "tt": {"name": "TikTok", "short": "tt", "long": "tt"},
+    "ig": {"name": "Instagram", "short": "ig", "long": "ig"},
+    "vk": {"name": "VK", "short": "vkc", "long": "vk"},
+    "tg": {"name": "Telegram", "short": "tg", "long": "tg"},
+}
+ORDER = ["yt", "tt", "ig", "vk", "tg"]
+STATUS_NAME = {"scheduled": "Запланировано", "queued": "В очереди", "processing": "Instagram обрабатывает видео",
+               "ready": "Ждёт тебя — выложи вручную", "done": "Опубликовано", "error": "Ошибка"}
+
+
+def media_dir() -> str:
+    d = "/data/media" if os.path.isdir("/data") else os.path.join(os.path.dirname(cfg.db_path) or "data", "media")
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def media_path(token: str) -> str | None:
+    if not re.fullmatch(r"[A-Za-z0-9_-]{16,64}", token or ""):
+        return None
+    for f in os.listdir(media_dir()):
+        if f.split(".")[0] == token:
+            return os.path.join(media_dir(), f)
+    return None
+
+
+def media_url(post) -> str:
+    return f"{cfg.public_url}/media/{post['token']}/{post['file_name'] or 'video.mp4'}"
+
+
+def new_upload(name: str) -> tuple[str, str]:
+    ext = (os.path.splitext(name or "")[1].lower() or ".mp4")[:6]
+    if ext not in (".mp4", ".mov", ".m4v", ".webm"):
+        ext = ".mp4"
+    token = secrets.token_urlsafe(18)
+    path = os.path.join(media_dir(), token + ext + ".part")
+    open(path, "wb").close()
+    return token, path
+
+
+def is_short(duration: float | None, w: int | None, h: int | None) -> bool:
+    if duration and duration > 180:
+        return False
+    if w and h:
+        return h >= w            # вертикальное — шортс
+    return bool(duration and duration <= 180)
+
+
+def bot_link(code: str) -> str:
+    u = runtime.state.get("bot_username") or "ИМЯ_БОТА"
+    return f"https://t.me/{u}?start={code}"
+
+
+def build_captions(title: str, text: str, keyword: str, codes: dict, with_bot: bool = True) -> dict:
+    """Подписи под каждую соцсеть: где ссылки кликаются — ссылка с меткой, где нет — кодовое слово.
+    with_bot=False — CRM друга (своего бота нет): подписи без ссылок и призывов в бота."""
+    text = (text or "").strip()
+    if not with_bot:
+        head = (title or text.split("\n")[0])
+        out = {}
+        for p in codes:
+            out[p] = {"text": (f"<b>{_h(title)}</b>\n\n" if title else "") + _h(text) if p == "tg" else text or head}
+            if p in ("yt", "vk"):
+                out[p]["title"] = head[:100 if p == "yt" else 128]
+        return out
+    kw = (keyword or "").strip().upper()
+    gift_kw = (f"🎁 Напиши боту слово «{kw}» — пришлю подарок. Бот — по ссылке в профиле." if kw
+               else "🎁 Подарок — в боте, ссылка в профиле.")
+    out = {}
+    if "yt" in codes:
+        out["yt"] = {"title": (title or text.split("\n")[0])[:100],
+                     "text": f"🎁 Забери подарок: {bot_link(codes['yt'])}\n\n{text}".strip()}
+    if "tt" in codes:
+        out["tt"] = {"text": f"{text}\n\n{gift_kw}".strip()[:2200]}
+    if "ig" in codes:
+        out["ig"] = {"text": f"{text}\n\n{gift_kw}".strip()[:2200]}
+    if "vk" in codes:
+        out["vk"] = {"title": (title or text.split("\n")[0])[:128], "text": f"{text}\n\n🎁 Подарок: {bot_link(codes['vk'])}".strip()}
+    if "tg" in codes:
+        out["tg"] = {"text": (f"<b>{_h(title)}</b>\n\n" if title else "") + _h(text)}
+    return out
+
+
+def _h(s: str) -> str:
+    return (s or "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+async def channel_for_posts(db):
+    c = (await dbm.get_setting(db, "post_channel", "") or "").strip()
+    if c:
+        return int(c) if c.lstrip("-").isdigit() else (c if c.startswith("@") else "@" + c)
+    if await dbm.get_setting(db, "ws_owner", ""):
+        return None            # CRM друга: канал автора не подставляем
+    return runtime.channel_chat()
+
+
+async def recipients(db) -> list[int]:
+    """Кому присылать видео и подписи для ручной публикации: автору или владельцу CRM друга."""
+    owner = await dbm.get_setting(db, "ws_owner", "")
+    return [int(owner)] if owner.isdigit() else list(cfg.admins)
+
+
+async def auto_available(db) -> dict:
+    s = await dbm.get_settings(db)
+    return {"tg": bool(await channel_for_posts(db)), "ig": bool(s.get("ig_token") and cfg.public_url)}
+
+
+# ------------------------------------------------------------------ создание
+async def create_post(db, data: dict) -> int:
+    token = data.get("token") or ""
+    path = media_path(token)
+    if not path or path.endswith(".part"):
+        raise ValueError("Видео не загружено до конца — загрузи ещё раз")
+    plats = [p for p in ORDER if p in (data.get("platforms") or [])]
+    if not plats:
+        raise ValueError("Выбери хотя бы одну соцсеть")
+    title, text = str(data.get("title") or "").strip()[:200], str(data.get("text") or "").strip()[:5000]
+    if not (title or text):
+        raise ValueError("Напиши название или текст")
+    kw = re.sub(r"[^\wА-ЯЁа-яё]", "", str(data.get("keyword") or "")).upper()[:30]
+    dur, w, h = data.get("duration"), data.get("width"), data.get("height")
+    short = data["kind"] == "short" if data.get("kind") in ("short", "long") else is_short(dur, w, h)
+    publish_at = int(data.get("publish_at") or 0) or dbm.now()
+    size = os.path.getsize(path)
+    cur = await db.execute(
+        "INSERT INTO posts(title, text, keyword, kind, file, file_name, file_size, duration, width, height, token, publish_at, created_at) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (title, text, kw, "short" if short else "long", path, _safe_name(data.get("file_name")), size, dur, w, h, token,
+         publish_at, dbm.now()))
+    cur = await db.execute("SELECT last_insert_rowid()")
+    pid = (await cur.fetchone())[0]
+    codes = {p: f"{PLATFORMS[p]['short' if short else 'long']}_p{pid}" for p in plats}
+    with_bot = not await dbm.get_setting(db, "ws_owner", "")
+    caps = build_captions(title, text, kw, codes, with_bot)
+    for p, c in (data.get("captions") or {}).items():          # подписи, поправленные вручную
+        if p in caps and isinstance(c, dict):
+            caps[p].update({k: str(v)[:5000] for k, v in c.items() if k in ("title", "text")})
+    auto = await auto_available(db)
+    for p in plats:
+        mode = "auto" if auto.get(p) else "manual"
+        if p == "tg" and size > TG_MAX:
+            mode = "manual"     # больше 50 МБ бот отправить не может
+        status = "scheduled" if publish_at > dbm.now() + 30 else ("queued" if mode == "auto" else "ready")
+        await db.execute("INSERT INTO post_targets(post_id, platform, mode, code, caption, status, updated_at) VALUES(?,?,?,?,?,?,?)",
+                         (pid, p, mode, codes[p], json.dumps(caps[p], ensure_ascii=False), status, dbm.now()))
+        plat, kind = dbm.parse_code(codes[p])
+        await db.execute("INSERT OR IGNORE INTO content(code, platform, kind, title, keyword, created_at) VALUES(?,?,?,?,?,?)",
+                         (codes[p], plat, kind, title or text[:80], kw if p in ("tt", "ig", "yt", "vk") else "", dbm.now()))
+    await db.commit()
+    return pid
+
+
+def _safe_name(n) -> str:
+    n = re.sub(r"[^\w.\-]", "_", str(n or "video.mp4"))[-80:]
+    return n if "." in n else n + ".mp4"
+
+
+# ------------------------------------------------------------------ чтение
+async def list_posts(db, limit: int = 50) -> list:
+    cur = await db.execute("SELECT * FROM posts ORDER BY id DESC LIMIT ?", (limit,))
+    posts = [dict(r) for r in await cur.fetchall()]
+    for p in posts:
+        p["targets"] = await _targets(db, p["id"])
+    return posts
+
+
+async def get_post(db, pid: int) -> dict | None:
+    cur = await db.execute("SELECT * FROM posts WHERE id=?", (pid,))
+    r = await cur.fetchone()
+    if not r:
+        return None
+    p = dict(r)
+    p["targets"] = await _targets(db, pid)
+    p["media_url"] = media_url(p) if not p["deleted_file"] else ""
+    p["link"] = {t["platform"]: bot_link(t["code"]) for t in p["targets"]}
+    return p
+
+
+async def _targets(db, pid: int) -> list:
+    cur = await db.execute("SELECT t.*, c.views, c.likes, c.comments, c.url AS c_url FROM post_targets t "
+                           "LEFT JOIN content c ON c.code=t.code WHERE t.post_id=? ORDER BY t.id", (pid,))
+    out = []
+    for r in await cur.fetchall():
+        t = dict(r)
+        t["caption"] = json.loads(t["caption"] or "{}")
+        t["name"] = PLATFORMS[t["platform"]]["name"]
+        t["status_name"] = STATUS_NAME.get(t["status"], t["status"])
+        t["url"] = t["url"] or t.pop("c_url", None) or ""
+        t.pop("state", None)
+        cur2 = await db.execute("SELECT COUNT(*) FROM users WHERE source=?", (t["code"],))
+        t["people"] = (await cur2.fetchone())[0]
+        out.append(t)
+    return out
+
+
+async def mark_done(db, target_id: int, url: str = ""):
+    await db.execute("UPDATE post_targets SET status='done', url=COALESCE(NULLIF(?, ''), url), error=NULL, updated_at=? WHERE id=?",
+                     (url.strip(), dbm.now(), target_id))
+    await db.commit()
+
+
+async def update_caption(db, target_id: int, caption: dict):
+    await db.execute("UPDATE post_targets SET caption=?, updated_at=? WHERE id=? AND status IN ('scheduled','queued','ready','error')",
+                     (json.dumps(caption, ensure_ascii=False), dbm.now(), target_id))
+    await db.commit()
+
+
+async def retry(db, target_id: int):
+    await db.execute("UPDATE post_targets SET status=CASE mode WHEN 'auto' THEN 'queued' ELSE 'ready' END, error=NULL, state=NULL, "
+                     "updated_at=? WHERE id=? AND status='error'", (dbm.now(), target_id))
+    await db.commit()
+
+
+async def delete_post(db, pid: int):
+    cur = await db.execute("SELECT file FROM posts WHERE id=?", (pid,))
+    r = await cur.fetchone()
+    if r and r[0] and os.path.exists(r[0]):
+        os.remove(r[0])
+    await db.execute("DELETE FROM post_targets WHERE post_id=?", (pid,))
+    await db.execute("DELETE FROM posts WHERE id=?", (pid,))
+    await db.commit()
+
+
+# ------------------------------------------------------------------ публикация (фоновая задача, раз в 30 с)
+async def tick(db, bot, http=None):
+    now = dbm.now()
+    # наступило время запланированных
+    await db.execute("UPDATE post_targets SET status=CASE mode WHEN 'auto' THEN 'queued' ELSE 'ready' END, updated_at=? "
+                     "WHERE status='scheduled' AND post_id IN (SELECT id FROM posts WHERE publish_at <= ?)", (now, now))
+    await db.commit()
+    cur = await db.execute("SELECT t.*, p.title, p.text, p.file, p.file_name, p.token, p.width, p.height, p.duration, p.file_size "
+                           "FROM post_targets t JOIN posts p ON p.id=t.post_id WHERE t.status IN ('queued','processing') AND t.mode='auto'")
+    for t in [dict(r) for r in await cur.fetchall()]:
+        try:
+            if t["platform"] == "tg":
+                await _publish_tg(db, bot, t)
+            elif t["platform"] == "ig":
+                s = await dbm.get_settings(db)
+                await _publish_ig(db, http or social.http_client(social.proxy_url(s)), t)
+        except Exception as e:
+            log.exception("Публикация %s", t["platform"])
+            await _fail(db, t["id"], _human(e))
+    await notify_manual(db, bot)
+    await detect_published(db)
+    await cleanup_media(db)
+
+
+def _human(e: Exception) -> str:
+    msg = str(e) or type(e).__name__
+    if "chat not found" in msg.lower():
+        return "Бот не видит канал — добавь его админом канала с правом публикации"
+    if "not enough rights" in msg.lower() or "need administrator" in msg.lower():
+        return "У бота нет права публиковать в канале — дай ему «Публикация сообщений»"
+    if "too big" in msg.lower() or "entity too large" in msg.lower():
+        return "Файл слишком большой для бота (больше 50 МБ) — выложи вручную"
+    return msg[:300]
+
+
+async def _fail(db, tid: int, err: str):
+    await db.execute("UPDATE post_targets SET status='error', error=?, updated_at=? WHERE id=?", (err, dbm.now(), tid))
+    await db.commit()
+
+
+async def _publish_tg(db, bot, t: dict):
+    from aiogram.types import FSInputFile, InlineKeyboardMarkup, InlineKeyboardButton
+    chat = await channel_for_posts(db)
+    cap = json.loads(t["caption"])
+    kb = None if await dbm.get_setting(db, "ws_owner", "") else \
+        InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🎁 Забрать подарок", url=bot_link(t["code"]))]])
+    msg = await bot.send_video(chat, FSInputFile(t["file"], filename=t["file_name"]), caption=cap.get("text", "")[:1024],
+                               parse_mode="HTML", reply_markup=kb, supports_streaming=True,
+                               width=t["width"] or None, height=t["height"] or None,
+                               duration=int(t["duration"]) if t["duration"] else None)
+    ch = msg.chat
+    url = f"https://t.me/{ch.username}/{msg.message_id}" if getattr(ch, "username", None) else \
+        f"https://t.me/c/{str(ch.id).replace('-100', '', 1)}/{msg.message_id}"
+    await db.execute("UPDATE post_targets SET status='done', url=?, ext_id=?, updated_at=? WHERE id=?",
+                     (url, f"tg:{ch.id}_{msg.message_id}", dbm.now(), t["id"]))
+    await db.execute("UPDATE content SET url=?, published_at=? WHERE code=?", (url, dbm.now(), t["code"]))
+    await db.commit()
+
+
+async def _publish_ig(db, http, t: dict):
+    s = await dbm.get_settings(db)
+    tok = s.get("ig_token")
+    if not tok:
+        raise RuntimeError("Instagram не подключён — подключи в «Настройках»")
+    base = social.IG_GRAPH + social.ig_v() + "/"
+    ig_id = s.get("ig_user_id")
+    if not ig_id:                                   # id аккаунта нужен для публикации — узнаём один раз
+        me = await http("GET", base + "me", params={"fields": "user_id,username", "access_token": tok})
+        social._ig_err(me)
+        ig_id = str(me.get("user_id") or me.get("id") or "")
+        if not ig_id:
+            raise RuntimeError("Instagram не отдал id аккаунта — войди через Instagram заново")
+        await dbm.set_setting(db, "ig_user_id", ig_id)
+    state = json.loads(t["state"] or "{}")
+    if t["status"] == "queued":
+        cap = json.loads(t["caption"])
+        r = await http("POST", base + f"{ig_id}/media", params={
+            "media_type": "REELS", "video_url": media_url(t), "caption": cap.get("text", ""), "share_to_feed": "true",
+            "access_token": tok})
+        social._ig_err(r)
+        await db.execute("UPDATE post_targets SET status='processing', state=?, updated_at=? WHERE id=?",
+                         (json.dumps({"container": r["id"], "started": dbm.now()}), dbm.now(), t["id"]))
+        await db.commit()
+        return
+    # processing: ждём, пока Instagram скачает и обработает видео
+    r = await http("GET", base + state["container"], params={"fields": "status_code,status", "access_token": tok})
+    social._ig_err(r)
+    code = r.get("status_code")
+    if code == "FINISHED":
+        pub = await http("POST", base + f"{ig_id}/media_publish", params={"creation_id": state["container"], "access_token": tok})
+        social._ig_err(pub)
+        mid = pub["id"]
+        link = ""
+        try:
+            m = await http("GET", base + mid, params={"fields": "permalink", "access_token": tok})
+            link = (m or {}).get("permalink", "")
+        except Exception:
+            pass
+        await db.execute("UPDATE post_targets SET status='done', ext_id=?, url=?, updated_at=? WHERE id=?",
+                         ("ig:" + str(mid), link, dbm.now(), t["id"]))
+        await db.execute("UPDATE content SET ext_id=?, url=?, synced='instagram', published_at=? WHERE code=?",
+                         ("ig:" + str(mid), link, dbm.now(), t["code"]))
+        await db.commit()
+    elif code in ("ERROR", "EXPIRED"):
+        raise RuntimeError(f"Instagram не принял видео: {r.get('status') or code}. Reels — вертикальное видео 3 с – 15 мин")
+    elif dbm.now() - state.get("started", dbm.now()) > IG_TIMEOUT:
+        raise RuntimeError("Instagram слишком долго обрабатывает видео — попробуй ещё раз")
+
+
+# ------------------------------------------------------------------ полуавто: всё нужное — в Telegram
+async def notify_manual(db, bot):
+    to = await recipients(db)
+    if not to:
+        return
+    cur = await db.execute("SELECT DISTINCT post_id FROM post_targets WHERE status='ready' AND mode='manual' "
+                           "AND post_id IN (SELECT id FROM posts WHERE notified=0)")
+    for (pid,) in await cur.fetchall():
+        await db.execute("UPDATE posts SET notified=1 WHERE id=?", (pid,))
+        await db.commit()
+        p = await get_post(db, pid)
+        manual = [t for t in p["targets"] if t["mode"] == "manual" and t["status"] == "ready"]
+        if not manual:
+            continue
+        names = ", ".join(t["name"] for t in manual)
+        for a in to:
+            try:
+                await bot.send_message(a, f"📤 Пора выложить: {names}\n«{p['title'] or p['text'][:60]}»\n\n"
+                                          f"Ниже — видео и готовые подписи: зажми сообщение → «Копировать». "
+                                          f"После публикации CRM сама найдёт ролик и отметит «Опубликовано»."
+                                          + (f"\n\nВсё в CRM: {cfg.public_url}" if cfg.public_url else ""),
+                                       disable_web_page_preview=True)
+                if p["file_size"] and p["file_size"] <= TG_MAX and os.path.exists(p["file"]):
+                    from aiogram.types import FSInputFile
+                    await bot.send_video(a, FSInputFile(p["file"], filename=p["file_name"]), supports_streaming=True)
+                elif cfg.public_url:
+                    await bot.send_message(a, f"⬇️ Видео больше 50 МБ — скачать: {p['media_url']}?dl=1")
+                for t in manual:
+                    cap = t["caption"]
+                    if cap.get("title"):
+                        await bot.send_message(a, f"{t['name']} — название:")
+                        await bot.send_message(a, cap["title"], disable_web_page_preview=True)
+                    await bot.send_message(a, f"{t['name']} — {'описание' if t['platform'] in ('yt', 'vk') else 'подпись'}:")
+                    await bot.send_message(a, _plain(cap.get("text", "")), disable_web_page_preview=True)
+            except Exception as e:
+                log.info("Не отправил админу материалы поста %s: %s", pid, e)
+
+
+def _plain(s: str) -> str:
+    return re.sub(r"</?b>", "", s).replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
+
+
+async def detect_published(db):
+    """Ролик из полуавто появился при синхронизации (нашёлся по метке/слову) — отмечаем «Опубликовано»."""
+    cur = await db.execute("SELECT t.id, c.url FROM post_targets t JOIN content c ON c.code=t.code "
+                           "WHERE t.status IN ('ready','scheduled') AND c.ext_id IS NOT NULL AND c.synced IS NOT NULL")
+    for tid, url in await cur.fetchall():
+        await mark_done(db, tid, url or "")
+    # запасной способ — по названию: ролик вышел после публикации, и его название совпадает с нашим
+    cur = await db.execute("SELECT t.id, t.platform, p.title, p.text, p.publish_at FROM post_targets t JOIN posts p ON p.id=t.post_id "
+                           "WHERE t.status='ready' AND t.mode='manual'")
+    plat = {"yt": "YouTube", "tt": "TikTok", "ig": "Instagram", "vk": "VK"}
+    for tid, pl, title, text, pub in await cur.fetchall():
+        key = _norm(title or (text or "").split("\n")[0])[:40]
+        if pl not in plat or len(key) < 8:
+            continue
+        cur2 = await db.execute("SELECT code, title, url FROM content WHERE platform=? AND synced IS NOT NULL AND published_at >= ? "
+                                "AND code NOT IN (SELECT code FROM post_targets)", (plat[pl], (pub or 0) - 3600))
+        for code, ctitle, url in await cur2.fetchall():
+            if _norm(ctitle).startswith(key) or key.startswith(_norm(ctitle)[:40]) and len(_norm(ctitle)) >= 8:
+                await db.execute("UPDATE post_targets SET code=? WHERE id=?", (code, tid))
+                await mark_done(db, tid, url or "")
+                break
+
+
+def _norm(s: str) -> str:
+    return re.sub(r"[^\wа-яё]+", " ", (s or "").lower()).strip()
+
+
+async def cleanup_media(db, keep_days: int = 3, max_days: int = 21):
+    """Видео лежит на сервере, пока нужно: 3 дня после публикации везде, максимум 3 недели."""
+    now = dbm.now()
+    cur = await db.execute("SELECT id, file, publish_at, (SELECT COUNT(*) FROM post_targets t WHERE t.post_id=posts.id "
+                           "AND t.status NOT IN ('done')) AS open_ FROM posts WHERE deleted_file=0")
+    for pid, f, pub, open_ in await cur.fetchall():
+        old = now - (pub or now)
+        if (open_ == 0 and old > keep_days * 86400) or old > max_days * 86400:
+            try:
+                if f and os.path.exists(f):
+                    os.remove(f)
+            except OSError:
+                pass
+            await db.execute("UPDATE posts SET deleted_file=1 WHERE id=?", (pid,))
+    # брошенные недозагрузки и видео, из которых так и не сделали публикацию
+    cur = await db.execute("SELECT token FROM posts WHERE deleted_file=0")
+    used = {r[0] for r in await cur.fetchall()}
+    for fn in os.listdir(media_dir()):
+        fp = os.path.join(media_dir(), fn)
+        if time.time() - os.path.getmtime(fp) > 86400 and (fn.endswith(".part") or fn.split(".")[0] not in used):
+            os.remove(fp)
+    await db.commit()
