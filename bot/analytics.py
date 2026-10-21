@@ -1,0 +1,323 @@
+"""Аналитика каналов простыми словами: прирост просмотров по дням, сравнение соцсетей, обычный ролик (медиана),
+вовлечённость, переходы в бота, подписчики, хиты, лучшие дни — и выводы, что с этим делать."""
+import datetime as dt
+from statistics import median
+from . import db as dbm
+from .crm import tz
+
+PLATS = ["YouTube", "TikTok", "Instagram", "VK", "Telegram"]
+WEEKDAYS = ["понедельник", "вторник", "среду", "четверг", "пятницу", "субботу", "воскресенье"]
+H = 3600
+
+
+def _day(ts: int) -> str:
+    return dt.datetime.fromtimestamp(ts, tz()).date().isoformat()
+
+
+async def _videos(db, platform: str | None = None) -> list[dict]:
+    """Реальные публикации (подгружены из соцсетей) + переходы в бота и оплаты по каждой."""
+    w, a = "c.synced IS NOT NULL", []
+    if platform and platform != "all":
+        w += " AND c.platform=?"
+        a.append(platform)
+    cur = await db.execute(
+        f"SELECT c.code, c.platform, c.kind, c.title, c.url, c.keyword, c.views, c.likes, c.comments, c.published_at, "
+        f"c.created_at, c.synced, c.ext_id, COUNT(u.id) AS people, SUM(u.paid_at IS NOT NULL) AS paid "
+        f"FROM content c LEFT JOIN users u ON u.source=c.code WHERE {w} GROUP BY c.code", a)
+    out = []
+    for r in await cur.fetchall():
+        v = dict(r)
+        v["views"], v["likes"], v["comments"] = v["views"] or 0, v["likes"] or 0, v["comments"] or 0
+        v["people"], v["paid"] = v["people"] or 0, v["paid"] or 0
+        v["published_at"] = v["published_at"] or v["created_at"]
+        v["short"] = v["kind"] in ("Шортс", "Reels", "Клип")
+        ext = (v.get("ext_id") or "").split(":", 1)[-1].split("_")[-1]
+        v["no_link"] = bool(ext and v["code"].endswith(ext))      # ролик не связан с ботом (нет метки/слова)
+        out.append(v)
+    return out
+
+
+async def _snapshots(db, codes: list[str], since: int) -> dict[str, list]:
+    if not codes:
+        return {}
+    out: dict[str, list] = {}
+    for i in range(0, len(codes), 400):
+        part = codes[i:i + 400]
+        q = ",".join("?" * len(part))
+        cur = await db.execute(f"SELECT code, at, views, likes, comments FROM content_stats WHERE code IN ({q}) AND at >= ? "
+                               f"ORDER BY code, at", part + [since])
+        for code, at, v, l, c in await cur.fetchall():
+            out.setdefault(code, []).append((at, v or 0, l or 0, c or 0))
+    return out
+
+
+def _gains(video: dict, snaps: list, start: int) -> dict[str, int]:
+    """Прирост просмотров ролика по дням. Первый снимок считаем приростом, только если ролик новый
+    (иначе при первом подключении канала все старые просмотры «упали» бы в один день)."""
+    days: dict[str, int] = {}
+    prev = None
+    for at, v, _, _ in snaps:
+        if prev is None:
+            if video["published_at"] and at - video["published_at"] < 3 * 86400 and at >= start:
+                days[_day(video["published_at"] if video["published_at"] >= start else at)] = v
+        elif at >= start and v > prev:
+            days[_day(at)] = days.get(_day(at), 0) + (v - prev)
+        prev = v
+    return days
+
+
+def _med(xs):
+    xs = [x for x in xs if x is not None]
+    return int(median(xs)) if xs else 0
+
+
+def _er(vs) -> float:
+    views = sum(v["views"] for v in vs)
+    return round(sum(v["likes"] + v["comments"] for v in vs) * 100 / views, 1) if views else 0.0
+
+
+def _fmt(n) -> str:
+    n = int(n or 0)
+    if n >= 1_000_000:
+        return f"{n / 1_000_000:.1f} млн".replace(".0 ", " ")
+    if n >= 10_000:
+        return f"{n / 1000:.0f} тыс."
+    return f"{n:,}".replace(",", " ")
+
+
+async def analytics(db, days: int = 30, platform: str | None = None) -> dict:
+    now = dbm.now()
+    start = now - days * 86400
+    prev_start = start - days * 86400
+    vids_all = await _videos(db)
+    vids = [v for v in vids_all if not platform or platform == "all" or v["platform"] == platform]
+    snaps = await _snapshots(db, [v["code"] for v in vids], prev_start - 86400)
+    # ---- прирост по дням и платформам
+    day_list, d0, d1 = [], dt.date.fromisoformat(_day(start)), dt.date.fromisoformat(_day(now))
+    while d0 <= d1:
+        day_list.append(d0.isoformat())
+        d0 += dt.timedelta(days=1)
+    daily = {p: {d: 0 for d in day_list} for p in PLATS}
+    gained, gained_prev = {}, {}
+    for v in vids:
+        g = _gains(v, snaps.get(v["code"], []), prev_start)
+        cur_g = sum(x for d, x in g.items() if d >= _day(start))
+        prev_g = sum(x for d, x in g.items() if d < _day(start))
+        v["gained"] = cur_g
+        gained[v["platform"]] = gained.get(v["platform"], 0) + cur_g
+        gained_prev[v["platform"]] = gained_prev.get(v["platform"], 0) + prev_g
+        for d, x in g.items():
+            if d in daily.get(v["platform"], {}):
+                daily[v["platform"]][d] += x
+    total_gained = sum(gained.values())
+    total_prev = sum(gained_prev.values())
+    history_days = 0
+    cur = await db.execute("SELECT MIN(at) FROM content_stats")
+    first = (await cur.fetchone())[0]
+    if first:
+        history_days = max(0, (now - first) // 86400)
+    # ---- публикации периода
+    fresh = [v for v in vids if v["published_at"] >= start]
+    mature = [v for v in vids if v["published_at"] < now - 2 * 86400 and v["published_at"] >= now - max(days, 30) * 86400]
+    # ---- люди из бота за период (по меткам роликов)
+    codes_by_plat: dict[str, list] = {}
+    for v in vids:
+        codes_by_plat.setdefault(v["platform"], []).append(v["code"])
+    people, paid = {}, {}
+    for p, codes in codes_by_plat.items():
+        q = ",".join("?" * len(codes))
+        cur = await db.execute(f"SELECT COUNT(*), SUM(paid_at IS NOT NULL) FROM users WHERE source IN ({q}) AND created_at >= ?",
+                               codes + [start])
+        a, b = await cur.fetchone()
+        people[p], paid[p] = a or 0, b or 0
+    # люди со ссылок в профиле — тоже из соцсети, хоть и без конкретного ролика
+    cur = await db.execute("SELECT platform, COUNT(*), SUM(paid_at IS NOT NULL) FROM users WHERE source LIKE '%\\_bio' ESCAPE '\\' "
+                           "AND created_at >= ? GROUP BY platform", [start])
+    bio = {p: (a or 0, b or 0) for p, a, b in await cur.fetchall()}
+    # ---- подписчики
+    followers = {}
+    for p in PLATS:
+        cur = await db.execute("SELECT followers FROM channel_stats WHERE platform=? ORDER BY at DESC LIMIT 1", [p])
+        last = await cur.fetchone()
+        if not last:
+            continue
+        cur = await db.execute("SELECT followers FROM channel_stats WHERE platform=? AND at <= ? ORDER BY at DESC LIMIT 1", [p, start])
+        before = await cur.fetchone()
+        if not before:
+            cur = await db.execute("SELECT followers FROM channel_stats WHERE platform=? ORDER BY at LIMIT 1", [p])
+            before = await cur.fetchone()
+        followers[p] = {"now": last[0], "change": last[0] - before[0]}
+    # ---- сравнение соцсетей
+    rows = []
+    for p in PLATS:
+        pv = [v for v in vids if v["platform"] == p]
+        if not pv and p not in followers and not bio.get(p):
+            continue
+        pm = [v for v in mature if v["platform"] == p]
+        ppl = people.get(p, 0) + bio.get(p, (0, 0))[0]
+        rows.append({
+            "platform": p, "followers": followers.get(p, {}).get("now"), "followers_change": followers.get(p, {}).get("change"),
+            "posts": len([v for v in fresh if v["platform"] == p]), "views": gained.get(p, 0),
+            "views_prev": gained_prev.get(p, 0), "total_views": sum(v["views"] for v in pv),
+            "typical": _med([v["views"] for v in pm]), "er": _er(pm or pv),
+            "people": ppl, "paid": paid.get(p, 0) + bio.get(p, (0, 0))[1],
+            "per_person": int(gained.get(p, 0) / ppl) if ppl and gained.get(p) else None,
+            "shorts_typical": _med([v["views"] for v in pm if v["short"]]),
+            "long_typical": _med([v["views"] for v in pm if not v["short"]]),
+        })
+    # ---- топы
+    for v in vids:
+        plat_med = next((r["typical"] for r in rows if r["platform"] == v["platform"]), 0)
+        # сравниваем с обычным роликом только «дозревшие» ролики (старше 2 дней), иначе свежий всегда «хуже»
+        v["x_typical"] = round(v["views"] / plat_med, 1) if plat_med and v["published_at"] < now - 2 * 86400 else None
+    top_now = sorted([v for v in vids if v.get("gained")], key=lambda v: v["gained"], reverse=True)[:5]
+    top_fresh = sorted(fresh, key=lambda v: v["views"], reverse=True)[:5]
+    top_bot = sorted([v for v in vids if v["people"]], key=lambda v: v["people"], reverse=True)[:5]
+    keep = ("code", "platform", "kind", "title", "url", "views", "likes", "comments", "published_at", "people", "paid", "gained",
+            "x_typical", "no_link")
+    slim = lambda xs: [{k: v.get(k) for k in keep} for v in xs]
+    total_people = sum(r["people"] for r in rows)
+    res = {
+        "days": days, "platform": platform or "all", "history_days": history_days,
+        "kpi": {
+            "views": total_gained, "views_prev": total_prev,
+            # сравниваем с прошлым периодом, только если история просмотров его покрывает
+            "views_change": round((total_gained - total_prev) * 100 / total_prev) if total_prev and history_days >= 2 * days - 1 else None,
+            "posts": len(fresh), "typical": _med([v["views"] for v in mature]), "er": _er(mature or vids),
+            "people": total_people, "paid": sum(r["paid"] for r in rows),
+            "per_person": int(total_gained / total_people) if total_people and total_gained else None,
+            "followers": sum(f["now"] for p, f in followers.items() if not platform or platform == "all" or p == platform),
+            "followers_change": sum(f["change"] for p, f in followers.items() if not platform or platform == "all" or p == platform),
+            "total_views": sum(v["views"] for v in vids),
+        },
+        "daily": {"days": day_list, "series": [{"platform": p, "values": [daily[p][d] for d in day_list]}
+                                               for p in PLATS if any(daily[p].values())]},
+        "platforms": rows, "top_now": slim(top_now), "top_fresh": slim(top_fresh), "top_bot": slim(top_bot),
+    }
+    res["insights"] = insights(res, vids, mature)
+    return res
+
+
+def insights(res: dict, vids: list, mature: list) -> list[dict]:
+    """Выводы простыми словами: что работает, что нет и что сделать."""
+    out = []
+    rows = [r for r in res["platforms"] if r["typical"] or r["views"] or r["people"]]
+    k = res["kpi"]
+    if res["history_days"] < 2:
+        out.append({"type": "info", "text": "История просмотров только начала копиться: прирост по дням станет точным через пару дней после подключения соцсетей. Сейчас точны итоговые просмотры каждого ролика."})
+    if k["views_change"] is not None and abs(k["views_change"]) >= 10:
+        up = k["views_change"] > 0
+        out.append({"type": "good" if up else "warn",
+                    "text": f"Просмотров за период {'больше' if up else 'меньше'}, чем за прошлый такой же период, на {abs(k['views_change'])}%."
+                            + ("" if up else " Проверь частоту публикаций: роликов вышло " + str(k["posts"]) + ".")})
+    reach = [r for r in rows if r["typical"]]
+    if len(reach) >= 2:
+        best = max(reach, key=lambda r: r["typical"])
+        worst = min(reach, key=lambda r: r["typical"])
+        if worst["typical"] and best["typical"] >= 1.5 * worst["typical"]:
+            out.append({"type": "info", "text": f"Больше всего охвата даёт {best['platform']}: обычный ролик там набирает {_fmt(best['typical'])} "
+                                               f"просмотров — в {best['typical'] / worst['typical']:.1f} раза больше, чем в {worst['platform']}."})
+    conv = [r for r in rows if r["people"] >= 3 and r["views"]]
+    if len(conv) >= 2:
+        best = min(conv, key=lambda r: r["views"] / r["people"])
+        out.append({"type": "good", "text": f"Лучше всего в бота приводит {best['platform']}: один человек на каждые "
+                                           f"{_fmt(best['views'] / best['people'])} просмотров. Ставь туда призыв «напиши боту» чаще."})
+        weak = [r for r in conv if r is not best and r["views"] / r["people"] > 3 * best["views"] / best["people"]]
+        for r in weak[:1]:
+            out.append({"type": "warn", "text": f"{r['platform']} смотрят, но в бота почти не идут ({_fmt(r['views'] / r['people'])} просмотров на 1 человека). "
+                                               f"Проверь, есть ли в роликах там понятный призыв и кодовое слово."})
+    no_people = [r for r in rows if r["views"] > 3000 and r["people"] == 0]
+    for r in no_people[:1]:
+        out.append({"type": "warn", "text": f"{r['platform']}: {_fmt(r['views'])} просмотров за период, но ни одного человека в боте. "
+                                           f"Добавь ссылку с меткой в описание или кодовое слово в подпись."})
+    sh = [r for r in rows if r["shorts_typical"] and r["long_typical"]]
+    for r in sh[:1]:
+        ratio = r["shorts_typical"] / r["long_typical"]
+        if ratio >= 2 or ratio <= 0.5:
+            out.append({"type": "info", "text": f"В {r['platform']} {'шортсы' if ratio > 1 else 'длинные видео'} набирают в "
+                                               f"{max(ratio, 1 / ratio):.1f} раза больше: обычный шортс — {_fmt(r['shorts_typical'])}, "
+                                               f"обычное длинное — {_fmt(r['long_typical'])}."})
+    meds = {}
+    for v in mature:
+        meds.setdefault(v["platform"], []).append(v["views"])
+    hits = [v for v in vids if v["published_at"] >= dbm.now() - res["days"] * 86400 and meds.get(v["platform"])
+            and len(meds[v["platform"]]) >= 4 and v["views"] >= 3 * _med(meds[v["platform"]]) and v["views"] > 500]
+    for v in sorted(hits, key=lambda v: v["views"], reverse=True)[:2]:
+        out.append({"type": "good", "text": f"Хит: «{(v['title'] or v['code'])[:60]}» ({v['platform']}) — {_fmt(v['views'])} просмотров, "
+                                           f"в {v['views'] / _med(meds[v['platform']]):.0f} раз больше обычного. Сними продолжение или перевыложи в другие соцсети."})
+    # лучший день недели — по медиане просмотров роликов за 90 дней
+    recent = [v for v in mature if v["published_at"] >= dbm.now() - 90 * 86400]
+    if len(recent) >= 10:
+        by_wd: dict[int, list] = {}
+        for v in recent:
+            by_wd.setdefault(dt.datetime.fromtimestamp(v["published_at"], tz()).weekday(), []).append(
+                v["views"] / max(1, _med(meds.get(v["platform"], [1]))))
+        good = {d: median(x) for d, x in by_wd.items() if len(x) >= 2}
+        if len(good) >= 3:
+            d = max(good, key=good.get)
+            if good[d] >= 1.3:
+                out.append({"type": "info", "text": f"Ролики, вышедшие в {WEEKDAYS[d]}, набирают в среднем в {good[d]:.1f} раза больше обычного. "
+                                                   f"Ставь важные публикации на этот день."})
+    no_link = [v for v in vids if v["no_link"] and v["published_at"] >= dbm.now() - 90 * 86400]
+    if len(no_link) >= 3:
+        out.append({"type": "warn", "text": f"{len(no_link)} роликов за 3 месяца не связаны с ботом: в описании нет ссылки с меткой, "
+                                           f"а в подписи — кодового слова. Люди с них не считаются. Публикуй через экран «Публикация» — "
+                                           f"он ставит метки и слова сам."})
+    if k["er"]:
+        out.append({"type": "info", "text": f"Вовлечённость {k['er']}%: столько зрителей ставят лайк или пишут комментарий. "
+                                           + ("Это хороший уровень." if k["er"] >= 4 else "Нормально 2–6%; подними вопросом к зрителям в конце ролика.")})
+    return out
+
+
+async def video_detail(db, code: str) -> dict | None:
+    cur = await db.execute("SELECT * FROM content WHERE code=?", [code])
+    r = await cur.fetchone()
+    if not r:
+        return None
+    v = dict(r)
+    cur = await db.execute("SELECT at, views, likes, comments FROM content_stats WHERE code=? ORDER BY at", [code])
+    v["history"] = [{"at": a, "views": b, "likes": c, "comments": d} for a, b, c, d in await cur.fetchall()]
+    cur = await db.execute("SELECT COUNT(*), SUM(paid_at IS NOT NULL), SUM(gift_at IS NOT NULL), SUM(tested_at IS NOT NULL) "
+                           "FROM users WHERE source=?", [code])
+    a, b, c, d = await cur.fetchone()
+    v.update(people=a or 0, paid=b or 0, gift=c or 0, test=d or 0)
+    same = [x for x in await _videos(db, v["platform"]) if x["code"] != code and x["published_at"] < dbm.now() - 2 * 86400]
+    typ = _med([x["views"] for x in same])
+    v["typical"] = typ
+    v["x_typical"] = round((v["views"] or 0) / typ, 1) if typ else None
+    v["fresh"] = bool((v.get("published_at") or 0) >= dbm.now() - 2 * 86400)
+    v["er"] = round(((v["likes"] or 0) + (v["comments"] or 0)) * 100 / v["views"], 1) if v.get("views") else 0
+    v["per_person"] = int(v["views"] / v["people"]) if v["people"] and v.get("views") else None
+    pub = v.get("published_at") or v.get("created_at")
+    v["age_days"] = round((dbm.now() - pub) / 86400, 1) if pub else None
+    # просмотры через сутки после выхода (если есть снимок рядом)
+    if pub and v["history"]:
+        near = [h for h in v["history"] if abs(h["at"] - (pub + 86400)) <= 8 * H]
+        v["day1"] = near[0]["views"] if near else None
+    return v
+
+
+async def video_list(db, platform: str | None = None) -> list:
+    vids = await _videos(db, platform)
+    snaps = await _snapshots(db, [v["code"] for v in vids], dbm.now() - 14 * 86400)
+    meds = {}
+    for v in vids:
+        if v["published_at"] < dbm.now() - 2 * 86400:
+            meds.setdefault(v["platform"], []).append(v["views"])
+    for v in vids:
+        pts = [s[1] for s in snaps.get(v["code"], [])][-12:]
+        v["spark"] = pts if len(pts) >= 2 else []
+        v["gained_7d"] = (pts[-1] - pts[0]) if len(pts) >= 2 else None
+        m = _med(meds.get(v["platform"], []))
+        v["x_typical"] = round(v["views"] / m, 1) if m and v["published_at"] < dbm.now() - 2 * 86400 else None
+        v["fresh"] = v["published_at"] >= dbm.now() - 2 * 86400
+        v["er"] = round((v["likes"] + v["comments"]) * 100 / v["views"], 1) if v["views"] else 0
+    return sorted(vids, key=lambda v: v["published_at"] or 0, reverse=True)
+
+
+async def compact(db):
+    """История: подробно за 14 дней, дальше — один снимок в день на ролик (база не разрастается)."""
+    edge = dbm.now() - 14 * 86400
+    await db.execute("DELETE FROM content_stats WHERE at < ? AND id NOT IN (SELECT MAX(id) FROM content_stats WHERE at < ? "
+                     "GROUP BY code, date(at, 'unixepoch'))", (edge, edge))
+    await db.commit()
