@@ -167,7 +167,7 @@ def mount(app, identity, data_dir, public_url):
                          'Без похвалы заданию и лишних английских вставок. Верни полезный материал; отдельно укажи, что автору проверить. '
                          +ROLE_GUIDES[stage])
             payload={'model':'openrouter/free','messages':[{'role':'system','content':instruction},{'role':'user','content':prompt}],
-                     'max_tokens':3000,'provider':{'max_price':{'prompt':0,'completion':0}}}
+                     'max_tokens':6000,'provider':{'max_price':{'prompt':0,'completion':0}}}
             async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=150)) as session:
                 async with session.post('https://openrouter.ai/api/v1/chat/completions',json=payload,
                     headers={'Authorization':'Bearer '+secret,'X-Title':'Orsofey Studio'}) as response:
@@ -175,8 +175,12 @@ def mount(app, identity, data_dir, public_url):
                     result=await response.json()
             text=result['choices'][0]['message']['content']
             if not isinstance(text,str) or not text.strip():raise ValueError('Пустой ответ модели.')
-            with store.db() as c:c.execute("UPDATE runs SET status='review',output=?,model=?,usage=? WHERE id=?",
-                (text,str(result.get('model','')),json.dumps(result.get('usage',{})),rid))
+            finish=result['choices'][0].get('finish_reason')
+            incomplete=finish not in (None,'stop')
+            error='Ответ оборвался или был остановлен провайдером. Это неполный черновик: сократи задачу или повтори позже.' if incomplete else ''
+            usage=dict(result.get('usage') or {},finish_reason=finish)
+            with store.db() as c:c.execute("UPDATE runs SET status=?,output=?,model=?,usage=?,error=? WHERE id=?",
+                ('failed' if incomplete else 'review',text,str(result.get('model','')),json.dumps(usage),error,rid))
         except asyncio.CancelledError:
             with store.db() as c:c.execute("UPDATE runs SET status='interrupted',error='Сервер перезапущен' WHERE id=?",(rid,))
             raise
