@@ -16,19 +16,19 @@ def is_admin(m: Message) -> bool:
     return bool(m.from_user and m.from_user.id in cfg.admins)
 
 
-def _login_kb(ws: str):
-    return InlineKeyboardMarkup(inline_keyboard=[[B(text="📊 Открыть CRM", url=login_link(ws))]]) if cfg.public_url else None
+def _login_kb(ws: str, subject: int):
+    return InlineKeyboardMarkup(inline_keyboard=[[B(text="📊 Открыть CRM", url=login_link(ws, subject))]]) if cfg.public_url else None
 
 
 async def send_login(bot: Bot, chat_id: int, ws: str, intro: str = ""):
-    code = issue_login_code(ws)
+    code = issue_login_code(ws, chat_id)
     text = (intro + "\n\n" if intro else "") + (
         f"🔐 Код входа в CRM: {code}\n(действует 10 минут, одноразовый)\n\n"
         "Нажми «Открыть CRM». На телефоне добавь её на экран «Домой» (меню браузера → «На экран Домой») — "
         "будет как приложение. Войти снова — команда /panel.")
     if not cfg.public_url:
         text += "\n\n⚠️ У бота не задан PUBLIC_URL — сообщи автору."
-    await bot.send_message(chat_id, text, reply_markup=_login_kb(ws), disable_web_page_preview=True)
+    await bot.send_message(chat_id, text, reply_markup=_login_kb(ws, chat_id), disable_web_page_preview=True)
 
 
 @router.message(Command("panel"))

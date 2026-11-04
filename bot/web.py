@@ -7,44 +7,52 @@ from .config import cfg
 log = logging.getLogger(__name__)
 STATIC = os.path.join(os.path.dirname(__file__), "static")
 COOKIE = "crm"
-_codes: dict[str, float] = {}       # одноразовые коды входа из /panel
+_login_attempts = []
+_codes: dict[str, tuple] = {}       # одноразовые коды входа из /panel
 
 
 # ---------- Вход ----------
 # Токен: «срок.пространство.подпись». Пространство main — CRM автора, u<id> — своя CRM друга.
-def make_token(ttl: int, ws: str = "main") -> str:
-    exp = str(int(time.time()) + ttl)
-    return f"{exp}.{ws}.{runtime.sign(exp + '.' + ws, 32)}"
+def make_token(ttl: int, ws: str = "main", subject: int | None = None) -> str:
+    payload = f"{int(time.time()) + ttl}.{ws}" + (f".{subject}" if subject else "")
+    return payload + "." + runtime.sign(payload, 32)
 
 
 def check_token(tok: str | None) -> str | None:
-    """Возвращает пространство, если токен верный, иначе None."""
     try:
         parts = (tok or "").split(".")
-        if len(parts) == 2:                         # старые токены (до пространств) — CRM автора
-            exp, sig = parts
-            ok = hmac.compare_digest(sig, runtime.sign(exp, 32))
-            ws = "main"
-        else:
-            exp, ws, sig = parts
-            ok = workspaces.valid(ws) and hmac.compare_digest(sig, runtime.sign(exp + "." + ws, 32))
+        if len(parts) not in (2, 3, 4):
+            return None
+        exp = parts[0]
+        ws = "main" if len(parts) == 2 else parts[1]
+        payload = ".".join(parts[:-1])
+        if len(parts) == 4 and not parts[2].isdigit():
+            return None
+        ok = workspaces.valid(ws) and hmac.compare_digest(parts[-1], runtime.sign(payload, 32))
         return ws if ok and int(exp) > time.time() else None
-    except Exception:
+    except (ValueError, TypeError):
         return None
 
 
-def issue_login_code(ws: str = "main") -> str:
+def token_subject(tok):
+    parts = (tok or "").split(".")
+    return int(parts[2]) if len(parts) == 4 and check_token(tok) else None
+
+
+def issue_login_code(ws: str = "main", subject: int | None = None) -> str:
     now = time.time()
-    for c, (exp, _) in list(_codes.items()):
+    for c, (exp, _, _) in list(_codes.items()):
         if exp < now:
             _codes.pop(c, None)
     code = f"{secrets.randbelow(10**6):06d}"
-    _codes[code] = (now + 600, ws)
+    while code in _codes:
+        code = f"{secrets.randbelow(10**6):06d}"
+    _codes[code] = (now + 600, ws, subject)
     return code
 
 
-def login_link(ws: str = "main") -> str:
-    return f"{cfg.public_url}/login?t={make_token(3600, ws)}"
+def login_link(ws: str = "main", subject: int | None = None) -> str:
+    return f"{cfg.public_url}/login?t={make_token(3600, ws, subject)}"
 
 
 def _authed(request) -> str | None:
@@ -55,8 +63,8 @@ def _authed(request) -> str | None:
     return ws
 
 
-def _session_response(data: dict, ws: str) -> web.Response:
-    tok = make_token(90 * 86400, ws)
+def _session_response(data: dict, ws: str, subject: int | None = None) -> web.Response:
+    tok = make_token(90 * 86400, ws, subject)
     resp = web.json_response(dict(data, token=tok))
     resp.set_cookie(COOKIE, tok, max_age=90 * 86400, httponly=True, samesite="Lax", secure=cfg.public_url.startswith("https"))
     return resp
@@ -122,7 +130,7 @@ def build_app(db, bot) -> web.Application:
         ws = check_token(tok)
         if not ws:
             return web.Response(status=302, headers={"Location": "/?expired=1"})
-        long_tok = make_token(90 * 86400, ws)
+        long_tok = make_token(90 * 86400, ws, token_subject(tok))
         # токен ещё и в адресе (#t=…): панель сохранит его — на iPhone приложение с экрана «Домой» не видит куки Safari
         resp = web.Response(status=302, headers={"Location": f"/#t={long_tok}"})
         resp.set_cookie(COOKIE, long_tok, max_age=90 * 86400, httponly=True, samesite="Lax",
@@ -131,6 +139,13 @@ def build_app(db, bot) -> web.Application:
 
     @routes.post("/api/login")
     async def login_post(request):
+        now=time.monotonic()
+        _login_attempts[:]=[t for t in _login_attempts if now-t<60]
+        if len(_login_attempts)>=50:
+            return web.json_response({'error':'Слишком много попыток входа. Подожди минуту.'},status=429)
+        _login_attempts.append(now)
+        if request.headers.get('Origin') and request.headers['Origin']!=cfg.public_url.rstrip('/'):
+            return web.json_response({'error':'Войди со страницы CRM.'},status=403)
         try:
             body = await request.json()
         except Exception:
@@ -138,8 +153,8 @@ def build_app(db, bot) -> web.Application:
         code = str(body.get("code", "")).strip()
         pwd = str(body.get("password", ""))
         if code and code in _codes and _codes[code][0] > time.time():
-            _, ws = _codes.pop(code)
-            return _session_response({"ok": True}, ws)
+            _, ws, subject = _codes.pop(code)
+            return _session_response({"ok": True}, ws, subject)
         if cfg.panel_password and pwd and hmac.compare_digest(pwd, cfg.panel_password):
             return _session_response({"ok": True}, "main")
         return web.json_response({"error": "Неверный или просроченный код"}, status=401)
@@ -319,6 +334,24 @@ def build_app(db, bot) -> web.Application:
         return await static_file(request.match_info["name"], "image/png", "public, max-age=604800")
 
     app = web.Application(client_max_size=16 * 1024 * 1024)
+    from .studio_cloud.studio_cloud import mount
+
+    async def studio_identity(request):
+        token = request.cookies.get(COOKIE)
+        auth = request.headers.get("Authorization", "")
+        if auth.startswith("Bearer "):
+            token = auth[7:]
+        ws, uid = check_token(token), token_subject(token)
+        if not ws or not uid or await workspaces.access_for(uid) != ws:
+            return None
+        # Old workspace-only links and CRM viewers must never grant access to the owner's vault.
+        if ws == "main" and uid not in cfg.admins:
+            return None
+        if ws != "main" and ws != f"u{uid}":
+            return None
+        return {"account": ws, "subject": uid}
+
+    mount(app, studio_identity, os.path.dirname(cfg.db_path), cfg.public_url)
     app.add_routes(routes)
     return app
 
