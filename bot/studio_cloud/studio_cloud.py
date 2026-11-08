@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 import aiohttp
 from aiohttp import web
 from .hub_store import Store, Conflict
-from . import tbank
+from . import tbank,news_alerts
 
 ROLES = {'script':'Сценарист','packaging':'Упаковщик','shorts':'Монтажёр','distribution':'Координатор','chat':'Команда'}
 ROLE_GUIDES = {
@@ -88,7 +88,7 @@ def mount(app, identity, data_dir, public_url):
                 with store.db() as c:
                     row=c.execute('SELECT until FROM entitlements WHERE account=?',(account,)).fetchone()
                     runs=[dict(r) for r in c.execute('SELECT * FROM runs WHERE account=? ORDER BY created DESC LIMIT 40',(account,))]
-                return reply({'account':account,'plan':store.plan(account),'settings':store.read(account,'settings'),
+                return reply({'account':account,'news':news_alerts.status(store,account),'plan':store.plan(account),'settings':store.read(account,'settings'),
                               'projects':store.read(account,'projects'),'devices':store.devices(account),
                               'credentials':store.secrets_status(account),'runs':runs,
                               'provider':{'name':'OpenRouter Free','ready':bool(os.environ.get('OPENROUTER_API_KEY') or store.secret(account,'openrouter')),
@@ -203,4 +203,8 @@ def mount(app, identity, data_dir, public_url):
     app.router.add_route('*','/studio/api/{tail:.*}',api)
     app.router.add_get('/studio/',page)
     app.router.add_get('/studio/{name:hub\\.css|hub\\.js}',page)
+    async def startup(_):
+        from .news_alerts import monitor
+        task=asyncio.create_task(monitor(store));tasks.add(task);task.add_done_callback(tasks.discard)
+    app.on_startup.append(startup)
     app.on_cleanup.append(cleanup)
