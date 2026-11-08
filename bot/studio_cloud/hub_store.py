@@ -50,6 +50,7 @@ class Store:
         return {'revision': row['revision'], 'value': json.loads(row['value'])} if row else {'revision':0,'value':{}}
 
     def plan(self, account):
+        if account=='main':return {'id':'owner','projects':10000,'devices':10}
         with self.db() as c:
             row=c.execute('SELECT until FROM entitlements WHERE account=?',(account,)).fetchone()
         paid=bool(row and row[0]>time.time())
@@ -63,7 +64,7 @@ class Store:
             c.execute('BEGIN IMMEDIATE')
             if key=='projects':
                 row=c.execute('SELECT until FROM entitlements WHERE account=?',(account,)).fetchone()
-                limit=50 if row and row[0]>time.time() else 3
+                limit=10000 if account=='main' else (50 if row and row[0]>time.time() else 3)
                 if len(value)>limit:
                     raise ValueError('Достигнут лимит проектов тарифа. Сохрани материалы и освободи место.')
             old = c.execute('SELECT revision FROM documents WHERE account=? AND key=?',(account,key)).fetchone()
@@ -111,7 +112,7 @@ class Store:
             if not row:
                 raise ValueError('Код неверный или истёк. Создай новый код в аккаунте.')
             paid=c.execute('SELECT until FROM entitlements WHERE account=?',(row['account'],)).fetchone()
-            limit=5 if paid and paid[0]>time.time() else 1
+            limit=10 if row['account']=='main' else (5 if paid and paid[0]>time.time() else 1)
             active=c.execute('SELECT count(*) FROM devices WHERE account=? AND revoked=0',(row['account'],)).fetchone()[0]
             if active>=limit:raise ValueError('Достигнут лимит компьютеров. Сначала отключи прежний компьютер.')
             c.execute('DELETE FROM pairs WHERE code=?',(digest,))

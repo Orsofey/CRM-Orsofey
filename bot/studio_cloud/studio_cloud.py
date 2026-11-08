@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 import aiohttp
 from aiohttp import web
 from .hub_store import Store, Conflict
-from . import tbank,news_alerts
+from . import tbank,news_alerts,workers
 
 ROLES = {'script':'Сценарист','packaging':'Упаковщик','shorts':'Монтажёр','distribution':'Координатор','chat':'Команда'}
 ROLE_GUIDES = {
@@ -34,6 +34,7 @@ def mount(app, identity, data_dir, public_url):
         return
     folder = pathlib.Path(data_dir)/'studio';folder.mkdir(parents=True,exist_ok=True)
     store = Store(folder/'accounts.sqlite3',key)
+    workers.init(store)
     origin = public_url.rstrip('/')
     if urlsplit(origin).scheme!='https' and not os.environ.get('STUDIO_DEV')=='1':
         raise ValueError('Облачной студии нужен PUBLIC_URL с HTTPS.')
@@ -82,13 +83,26 @@ def mount(app, identity, data_dir, public_url):
                     order=c.execute('SELECT id FROM orders WHERE provider_id=?',(pid,)).fetchone()
                 if order:store.settle(order['id'],payment)
                 return web.Response(text='OK',headers={'Cache-Control':'no-store'})
-            actor=await who(request,browser_only=path in ('pair','revoke','secrets'))
+            actor=await who(request,browser_only=path in ('pair','revoke','secrets','worker/control','run/review'))
             account=actor['account']
+            if path=='run/review' and request.method=='POST':
+                b=await body(request)
+                with store.db() as c:
+                    row=c.execute("SELECT id FROM runs WHERE id=? AND account=? AND status='review'",(str(b.get('id','')),account)).fetchone()
+                    if not row:raise ValueError('Готовый черновик не найден.')
+                    c.execute('INSERT OR REPLACE INTO run_approvals VALUES(?,?)',(account,row['id']))
+                return reply({'ok':True})
+            if path=='worker/control' and request.method=='POST':return reply(workers.enqueue(store,account,await body(request)),202)
+            if path in ('worker/poll','worker/ack') and request.method=='POST':
+                if not actor.get('device'):raise web.HTTPForbidden(text='Только сопряжённый компьютер.')
+                fn=workers.poll if path=='worker/poll' else workers.ack
+                return reply(fn(store,account,actor['device'],await body(request)))
             if path=='account' and request.method=='GET':
                 with store.db() as c:
                     row=c.execute('SELECT until FROM entitlements WHERE account=?',(account,)).fetchone()
-                    runs=[dict(r) for r in c.execute('SELECT * FROM runs WHERE account=? ORDER BY created DESC LIMIT 40',(account,))]
-                return reply({'account':account,'news':news_alerts.status(store,account),'plan':store.plan(account),'settings':store.read(account,'settings'),
+                    approved={r[0] for r in c.execute('SELECT id FROM run_approvals WHERE account=?',(account,))}
+                    runs=[dict(r)|{'approved':r['id'] in approved} for r in c.execute('SELECT * FROM runs WHERE account=? ORDER BY created DESC LIMIT 40',(account,))]
+                return reply({'account':account,'workers':workers.overview(store,account),'commands':workers.commands(store,account),'news':news_alerts.status(store,account),'plan':store.plan(account),'settings':store.read(account,'settings'),
                               'projects':store.read(account,'projects'),'devices':store.devices(account),
                               'credentials':store.secrets_status(account),'runs':runs,
                               'provider':{'name':'OpenRouter Free','ready':bool(os.environ.get('OPENROUTER_API_KEY') or store.secret(account,'openrouter')),
@@ -128,6 +142,8 @@ def mount(app, identity, data_dir, public_url):
                 with store.db() as c:
                     if c.execute("SELECT count(*) FROM runs WHERE account=? AND status IN ('queued','running')",(account,)).fetchone()[0]>=2:
                         raise ValueError('Дождись выполнения текущих задач.')
+                if b.get('executor')=='desktop':
+                    return reply(workers.enqueue(store,account,{'op':'task','stage':stage,'project':b.get('project')}),202)
                 store.reserve(account,*limits);rid=secrets.token_hex(16)
                 with store.db() as c:c.execute('INSERT INTO runs VALUES(?,?,?,?,?,?,?,?,?,?)',
                     (rid,account,str(b.get('project',''))[:80],stage,'queued','','','{}','',time.time()))
@@ -198,17 +214,27 @@ def mount(app, identity, data_dir, public_url):
 
     async def download(request):
         name=request.match_info['name']
-        if name not in ('OrsofeyStudio-Android.apk','OrsofeyStudio-Desktop.zip'):raise web.HTTPNotFound()
+        if name not in ('OrsofeyStudio-Android.apk','OrsofeyStudio-Desktop.zip','OrsofeyStudio-Windows-update.zip'):raise web.HTTPNotFound()
         file=pathlib.Path(__file__).parent/'downloads'/name
         if not file.is_file():raise web.HTTPNotFound()
         return web.FileResponse(file,headers={'Content-Disposition':'attachment; filename="'+name+'"','Cache-Control':'no-cache','X-Content-Type-Options':'nosniff'})
+
+    async def release(request):
+        return web.FileResponse(pathlib.Path(__file__).parent/'releases.json',headers={'Cache-Control':'no-cache'})
+
+    async def skin(request):
+        name=request.match_info['name']
+        if not re.fullmatch(r'(0[1-9]|10)\.png',name):raise web.HTTPNotFound()
+        return web.FileResponse(pathlib.Path(__file__).parent/'skins'/name)
 
     async def cleanup(_):
         for task in tasks:task.cancel()
         if tasks:await asyncio.gather(*tasks,return_exceptions=True)
     with store.db() as c:c.execute("UPDATE runs SET status='interrupted' WHERE status IN ('queued','running')")
     app.router.add_route('*','/studio/api/{tail:.*}',api)
+    app.router.add_get('/studio/releases.json',release)
     app.router.add_get('/studio/downloads/{name}',download)
+    app.router.add_get('/studio/skins/{name}',skin)
     app.router.add_get('/studio/',page)
     app.router.add_get('/studio/{name:hub\\.css|hub\\.js}',page)
     async def startup(_):
