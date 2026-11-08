@@ -196,11 +196,19 @@ def mount(app, identity, data_dir, public_url):
         return web.FileResponse(STATIC/name,headers={'Cache-Control':'no-cache',
           'Content-Security-Policy':"default-src 'self'; style-src 'self'; script-src 'self'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"})
 
+    async def download(request):
+        name=request.match_info['name']
+        if name not in ('OrsofeyStudio-Android.apk','OrsofeyStudio-Desktop.zip'):raise web.HTTPNotFound()
+        file=pathlib.Path(__file__).parent/'downloads'/name
+        if not file.is_file():raise web.HTTPNotFound()
+        return web.FileResponse(file,headers={'Content-Disposition':'attachment; filename="'+name+'"','Cache-Control':'no-cache','X-Content-Type-Options':'nosniff'})
+
     async def cleanup(_):
         for task in tasks:task.cancel()
         if tasks:await asyncio.gather(*tasks,return_exceptions=True)
     with store.db() as c:c.execute("UPDATE runs SET status='interrupted' WHERE status IN ('queued','running')")
     app.router.add_route('*','/studio/api/{tail:.*}',api)
+    app.router.add_get('/studio/downloads/{name}',download)
     app.router.add_get('/studio/',page)
     app.router.add_get('/studio/{name:hub\\.css|hub\\.js}',page)
     async def startup(_):

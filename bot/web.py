@@ -132,7 +132,8 @@ def build_app(db, bot) -> web.Application:
             return web.Response(status=302, headers={"Location": "/?expired=1"})
         long_tok = make_token(90 * 86400, ws, token_subject(tok))
         # токен ещё и в адресе (#t=…): панель сохранит его — на iPhone приложение с экрана «Домой» не видит куки Safari
-        resp = web.Response(status=302, headers={"Location": f"/#t={long_tok}"})
+        destination = "/studio/" if request.query.get("next") == "studio" else f"/#t={long_tok}"
+        resp = web.Response(status=302, headers={"Location": destination})
         resp.set_cookie(COOKIE, long_tok, max_age=90 * 86400, httponly=True, samesite="Lax",
                         secure=cfg.public_url.startswith("https"))
         return resp

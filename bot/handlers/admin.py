@@ -31,6 +31,36 @@ async def send_login(bot: Bot, chat_id: int, ws: str, intro: str = ""):
     await bot.send_message(chat_id, text, reply_markup=_login_kb(ws, chat_id), disable_web_page_preview=True)
 
 
+@router.message(Command("studia"))
+async def studia(message: Message, bot: Bot):
+    if message.chat.type != 'private' or not message.from_user:
+        await message.answer('Для входа в студию напиши /studia боту в личные сообщения.')
+        return
+    uid=message.from_user.id
+    ws=await workspaces.access_for(uid)
+    if not ws:
+        if cfg.auto_workspaces:
+            await workspaces.request(message.from_user)
+            await workspaces.decide(uid,'own')
+            ws=f'u{uid}'
+        else:
+            await panel(message,bot)
+            return
+    if ws=='main' and uid not in cfg.admins:
+        await message.answer('Доступ к студии и подключениям требует собственного аккаунта CRM. Попроси автора выдать свою CRM.')
+        return
+    if not cfg.public_url:
+        await message.answer('Адрес студии ещё не настроен владельцем.')
+        return
+    code=issue_login_code(ws,uid)
+    root=cfg.public_url.rstrip('/')
+    kb=InlineKeyboardMarkup(inline_keyboard=[
+        [B(text='Открыть веб-студию',url=login_link(ws,uid)+'&next=studio')],
+        [B(text='Скачать Android APK',url=root+'/studio/downloads/OrsofeyStudio-Android.apk')],
+        [B(text='Скачать Windows · облачный клиент',url=root+'/studio/downloads/OrsofeyStudio-Desktop.zip')]])
+    await message.answer(f'Твоя Orsofey Studio\n\nКод для входа в приложении: {code}\nДействует 10 минут, одноразовый.\n\nWindows и Android открываются отдельными приложениями. Кнопка веб-студии открывает браузерную версию.',reply_markup=kb,disable_web_page_preview=True)
+
+
 @router.message(Command("panel"))
 async def panel(message: Message, bot: Bot):
     u = message.from_user

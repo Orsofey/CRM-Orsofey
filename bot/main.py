@@ -1,5 +1,6 @@
 import asyncio, logging
 from aiogram import Bot, Dispatcher
+from aiogram.types import BotCommand
 from aiogram.client.default import DefaultBotProperties
 from .config import cfg
 from . import db as dbm, scheduler, runtime, web, workspaces, packs
@@ -20,6 +21,13 @@ async def main():
         runtime.state["bot_username"] = (await bot.get_me()).username or ""
     except Exception as e:
         logging.warning("get_me не удался: %s", e)
+    try:
+        commands=list(await bot.get_my_commands())
+        if not any(c.command=='studia' for c in commands):
+            commands.append(BotCommand(command='studia',description='Открыть студию и скачать приложения'))
+            await bot.set_my_commands(commands)
+    except Exception:
+        logging.warning('Не удалось обновить меню команд; /studia доступна вручную')
     dp = Dispatcher(db=db)                      # db попадает в хендлеры аргументом `db`
     # funnel последним: в нём «любой текст = сообщение автору»
     dp.include_routers(tracking.router, admin.router, payments.router, funnel.router)
