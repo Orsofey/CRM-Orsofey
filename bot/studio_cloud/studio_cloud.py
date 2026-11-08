@@ -236,7 +236,7 @@ def mount(app, identity, data_dir, public_url):
     app.router.add_get('/studio/downloads/{name}',download)
     app.router.add_get('/studio/skins/{name}',skin)
     app.router.add_get('/studio/',page)
-    app.router.add_get('/studio/{name:hub\\.css|hub\\.js}',page)
+    app.router.add_get('/studio/{name}',page)
     async def startup(_):
         from .news_alerts import monitor
         task=asyncio.create_task(monitor(store));tasks.add(task);task.add_done_callback(tasks.discard)
