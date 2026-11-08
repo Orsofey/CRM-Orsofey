@@ -1,6 +1,6 @@
 """Account-scoped, leased commands for explicitly paired computers. No arbitrary shell."""
 import json,secrets,time
-OPS={'join','leave','stop','task','approve'}
+OPS={'join','leave','stop','task','approve','approve-action'}
 ROLES={'команда','сценарист','монтажер','упаковщик','все'}
 def init(store):
     with store.db() as c:c.executescript('''
@@ -23,6 +23,10 @@ def enqueue(store,account,body):
         if stage not in ('script','packaging','shorts','distribution','chat') or project not in store.read(account,'projects')['value']:
             raise ValueError('Проект или этап не найден в аккаунте.')
         payload.update(stage=stage,project=project)
+    if op=='approve-action':
+        aid=str(body.get('approval',''))
+        if not any(a.get('id')==aid and a.get('status')=='pending' for w in online for a in w['state'].get('approvals',[])):raise ValueError('Запрос на подтверждение не найден.')
+        payload.update(approval=aid,approve=body.get('approve') is True)
     if op=='approve':
         job=str(body.get('job',''))
         jobs=[j for w in online for j in w['state'].get('jobs',[]) if j.get('id')==job]
@@ -41,6 +45,7 @@ def poll(store,account,device,body):
     # Only known display fields, never credentials, filesystem paths or executable instructions.
     safe={'voices':[{k:a.get(k,'') for k in ('role','state','error')} for a in state.get('voices',[])[:4] if isinstance(a,dict)],
           'jobs':[{k:j.get(k,'') for k in ('id','project','stage','status','output','created','approved','output_truncated')} for j in state.get('jobs',[])[:20] if isinstance(j,dict)]}
+    safe['approvals']=[{k:a.get(k,'') for k in ('id','kind','title','payload','status')} for a in state.get('approvals',[])[:20] if isinstance(a,dict)]
     with store.db() as c:
         c.execute('BEGIN IMMEDIATE')
         c.execute('INSERT OR REPLACE INTO worker_presence VALUES(?,?,?,?)',(device,account,json.dumps(safe),time.time()))

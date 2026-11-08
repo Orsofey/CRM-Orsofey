@@ -113,7 +113,7 @@ def mount(app, identity, data_dir, public_url):
             if path in ('settings','projects') and request.method=='POST':
                 b=await body(request);value=b.get('value',{})
                 if not isinstance(value,dict):raise ValueError('Неверный формат настроек.')
-                if path=='settings' and set(value)-{'appearance','voices','connections','preferences'}:
+                if path=='settings' and set(value)-{'appearance','voices','connections','preferences','agent_profiles'}:
                     raise ValueError('Секреты сохраняются только в защищённое хранилище.')
                 return reply(store.write(account,path,int(b.get('revision',0)),value))
             if path=='pair' and request.method=='POST':
@@ -208,7 +208,7 @@ def mount(app, identity, data_dir, public_url):
 
     async def page(request):
         name=request.match_info.get('name') or 'index.html'
-        if name not in ('index.html','hub.css','hub.js'):raise web.HTTPNotFound()
+        if name not in ('index.html','hub.css','hub.js','guide.html','guide.css'):raise web.HTTPNotFound()
         return web.FileResponse(STATIC/name,headers={'Cache-Control':'no-cache',
           'Content-Security-Policy':"default-src 'self'; style-src 'self'; script-src 'self'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"})
 
