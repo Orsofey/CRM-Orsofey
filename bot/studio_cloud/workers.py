@@ -1,6 +1,6 @@
 """Account-scoped, leased commands for explicitly paired computers. No arbitrary shell."""
 import json,secrets,time
-OPS={'join','leave','stop','task','approve','approve-action'}
+OPS={'join','leave','stop','task','approve','approve-action','design-preview'}
 ROLES={'команда','сценарист','монтажер','упаковщик','все'}
 def init(store):
     with store.db() as c:c.executescript('''
@@ -23,6 +23,10 @@ def enqueue(store,account,body):
         if stage not in ('script','packaging','shorts','distribution','chat') or project not in store.read(account,'projects')['value']:
             raise ValueError('Проект или этап не найден в аккаунте.')
         payload.update(stage=stage,project=project)
+    if op=='design-preview':
+        project=str(body.get('project',''))
+        if project not in store.read(account,'projects')['value']:raise ValueError('Проект не найден в аккаунте.')
+        payload.update(project=project,design=body.get('design',{}),text=str(body.get('text',''))[:120])
     if op=='approve-action':
         aid=str(body.get('approval',''))
         if not any(a.get('id')==aid and a.get('status')=='pending' for w in online for a in w['state'].get('approvals',[])):raise ValueError('Запрос на подтверждение не найден.')

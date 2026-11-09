@@ -208,7 +208,7 @@ def mount(app, identity, data_dir, public_url):
 
     async def page(request):
         name=request.match_info.get('name') or 'index.html'
-        if name not in ('index.html','hub.css','hub.js','guide.html','guide.css'):raise web.HTTPNotFound()
+        if name not in ('index.html','hub.css','hub.js','guide.html','guide.css','video-catalog.js'):raise web.HTTPNotFound()
         return web.FileResponse(STATIC/name,headers={'Cache-Control':'no-cache',
           'Content-Security-Policy':"default-src 'self'; style-src 'self'; script-src 'self'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"})
 
