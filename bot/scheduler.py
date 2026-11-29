@@ -1,7 +1,7 @@
 """Фоновые задачи: напоминания застрявшим (раз в 5 минут), ежедневная сводка автору, автоподгрузка соцсетей (раз в 3 ч)."""
 import asyncio, datetime as dt, logging, re
 from aiogram import Bot
-from . import texts, keyboards as kb, db as dbm, crm, notify, social, publish, analytics, workspaces, packs
+from . import texts, keyboards as kb, db as dbm, crm, notify, social, publish, analytics, workspaces, packs, media_digest
 from .config import cfg
 
 log = logging.getLogger(__name__)
@@ -100,7 +100,7 @@ async def maybe_compact(db):
 
 async def run(bot: Bot, db):
     while True:
-        for job in (lambda: tick(bot, db), lambda: maybe_report(bot, db)):
+        for job in (lambda: tick(bot, db), lambda: maybe_report(bot, db), lambda: asyncio.to_thread(media_digest.main)):
             try:
                 await job()
             except Exception as e:
