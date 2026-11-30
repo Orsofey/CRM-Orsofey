@@ -6,6 +6,7 @@ MEDIA_DIGEST_STATE_PATH — отдельный файл состояния дл�
 """
 from __future__ import annotations
 
+import html
 import json
 import logging
 import os
@@ -124,7 +125,7 @@ def send_text(token: str, admin: int, text: str) -> None:
     if dry_run():
         print(f"\n--- message for {admin} ---\n{text}")
         return
-    result = api_call(token, "sendMessage", {"chat_id": admin, "text": text, "disable_web_page_preview": "true"})
+    result = api_call(token, "sendMessage", {"chat_id": admin, "text": text, "disable_web_page_preview": "true", "parse_mode": "HTML"})
     log.info("Media digest message sent to %s: %s", admin, result.get("result", {}).get("message_id"))
 
 
@@ -132,7 +133,7 @@ def send_docx(token: str, admin: int, path: Path, caption: str) -> None:
     if dry_run():
         print(f"\n--- document for {admin}: {path.name} ---\n{caption}")
         return
-    result = api_call(token, "sendDocument", {"chat_id": admin, "caption": caption}, {"document": path})
+    result = api_call(token, "sendDocument", {"chat_id": admin, "caption": caption, "parse_mode": "HTML"}, {"document": path})
     log.info("Media digest document sent to %s: %s (%s)", admin, path.name, result.get("result", {}).get("message_id"))
 
 
@@ -143,13 +144,41 @@ def script_number(path: Path) -> int:
     return int(match.group(1))
 
 
+def h(value: object) -> str:
+    return html.escape(str(value), quote=False)
+
+
+def choice_html(label: str, text: str) -> str:
+    icons = {
+        "Основная западная идея": "🎯",
+        "Запасная идея": "💡",
+        "Основная новость": "📰",
+        "Запасная новость": "🗂",
+    }
+    return f"{icons.get(label, '•')} <b>{h(label)}</b>\n{h(text)}"
+
+
 def research_digest(path: Path) -> str:
     choices = []
     for line in path.read_text(encoding="utf-8").splitlines():
         match = re.match(r"[1-4]\. \*\*(.+?):\*\*\s*(.+)", line)
         if match:
-            choices.append(f"• {match.group(1)}: {match.group(2)}")
-    return f"Новый ресерч Orsofey\n\n{path.stem}\n\n" + "\n".join(choices)
+            choices.append(choice_html(match.group(1), match.group(2)))
+    header = f"🍋 <b>Новый ресерч Orsofey</b>\n<code>{h(path.stem)}</code>\n━━━━━━━━━━━━━━\n\n"
+    return header + "\n\n".join(choices)
+
+
+def script_digest(number: int, title: str, stats: str) -> str:
+    return (
+        f"🎬 <b>Новый сценарий №{number}</b>\n━━━━━━━━━━━━━━\n"
+        f"<b>{h(title)}</b>\n\n"
+        f"📊 <i>{h(stats)}</i>\n\n"
+        "📎 DOCX-файл со сценарием — следующим сообщением"
+    )
+
+
+def script_caption(number: int, title: str) -> str:
+    return f"🎬 <b>Сценарий №{number}</b>\n{h(title)}"
 
 
 def stats_digest(number: int) -> str:
@@ -223,13 +252,13 @@ def main() -> None:
         number = script_number(script)
         title = data["title"]
         stats = stats_digest(number)
-        text = f"Новый сценарий №{number}\n\n{title}\n\n{stats}"
+        text = script_digest(number, title, stats)
         docx = script.with_suffix(".docx")
         if not docx.exists():
             raise FileNotFoundError(docx)
         for admin in recipients:
             send_text(token, admin, text)
-            send_docx(token, admin, docx, f"Сценарий №{number} — {title}")
+            send_docx(token, admin, docx, script_caption(number, title))
         state["scripts"][script.name] = fingerprint(script)
         state_save(state)
     if not state["baseline_done"]:
