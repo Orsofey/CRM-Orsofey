@@ -102,7 +102,8 @@ async def run_media_digest():
     """Доставка media не зависит от напоминаний и синхронизации соцсетей."""
     while True:
         try:
-            await asyncio.to_thread(media_digest.main)
+            log.info("Media digest loop entered")
+            media_digest.main()
         except Exception as e:
             log.exception("Ошибка media digest: %s", e)
         await asyncio.sleep(300)
