@@ -98,9 +98,19 @@ async def maybe_compact(db):
         await analytics.compact(db)
 
 
+async def run_media_digest():
+    """Доставка media не зависит от напоминаний и синхронизации соцсетей."""
+    while True:
+        try:
+            await asyncio.to_thread(media_digest.main)
+        except Exception as e:
+            log.exception("Ошибка media digest: %s", e)
+        await asyncio.sleep(300)
+
+
 async def run(bot: Bot, db):
     while True:
-        for job in (lambda: tick(bot, db), lambda: maybe_report(bot, db), lambda: asyncio.to_thread(media_digest.main)):
+        for job in (lambda: tick(bot, db), lambda: maybe_report(bot, db)):
             try:
                 await job()
             except Exception as e:
