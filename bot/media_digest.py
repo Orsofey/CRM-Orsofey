@@ -7,6 +7,7 @@ MEDIA_DIGEST_STATE_PATH — отдельный файл состояния дл�
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import sqlite3
@@ -20,6 +21,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 STATE_PATH = Path(os.environ.get("MEDIA_DIGEST_STATE_PATH", str(ROOT / "data" / "media_digest_state.json")))
 BOT_API = "https://api.telegram.org"
+log = logging.getLogger(__name__)
 
 
 def load_env() -> None:
@@ -105,10 +107,16 @@ def api_call(token: str, method: str, fields: dict, files: dict | None = None) -
     )
     proxy = env("SOCIAL_PROXY")
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({"http": proxy, "https": proxy}) if proxy else urllib.request.ProxyHandler())
-    with opener.open(request, timeout=90) as response:
-        payload = json.loads(response.read().decode("utf-8"))
+    try:
+        with opener.open(request, timeout=90) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as error:
+        detail = error.read().decode("utf-8", errors="replace")[:500]
+        raise RuntimeError(f"Telegram API {method} HTTP {error.code}: {detail}") from error
+    except urllib.error.URLError as error:
+        raise RuntimeError(f"Telegram API {method} connection failed: {error.reason}") from error
     if not payload.get("ok"):
-        raise RuntimeError(f"Telegram API {method} rejected the request")
+        raise RuntimeError(f"Telegram API {method} rejected the request: {payload.get('description', 'unknown error')}")
     return payload
 
 
@@ -116,14 +124,16 @@ def send_text(token: str, admin: int, text: str) -> None:
     if dry_run():
         print(f"\n--- message for {admin} ---\n{text}")
         return
-    api_call(token, "sendMessage", {"chat_id": admin, "text": text, "disable_web_page_preview": "true"})
+    result = api_call(token, "sendMessage", {"chat_id": admin, "text": text, "disable_web_page_preview": "true"})
+    log.info("Media digest message sent to %s: %s", admin, result.get("result", {}).get("message_id"))
 
 
 def send_docx(token: str, admin: int, path: Path, caption: str) -> None:
     if dry_run():
         print(f"\n--- document for {admin}: {path.name} ---\n{caption}")
         return
-    api_call(token, "sendDocument", {"chat_id": admin, "caption": caption}, {"document": path})
+    result = api_call(token, "sendDocument", {"chat_id": admin, "caption": caption}, {"document": path})
+    log.info("Media digest document sent to %s: %s (%s)", admin, path.name, result.get("result", {}).get("message_id"))
 
 
 def script_number(path: Path) -> int:
@@ -180,10 +190,11 @@ def main() -> None:
     state.setdefault("scripts", {})
     state.setdefault("baseline_done", False)
     media = media_dir()
+    log.info("Media digest started: media=%s state=%s", media, STATE_PATH)
     scripts = sorted(media.glob("scenariy-*.json"), key=script_number)
     research_files = sorted(media.glob("research-zapadnye-idei-i-novosti-*.md"), key=lambda p: p.stat().st_mtime)
     if not scripts:
-        print("No scripts found")
+        log.warning("No scripts found in %s", media)
         return
     if not state["baseline_done"]:
         research_files = research_files[-1:] if research_files else []
@@ -194,7 +205,8 @@ def main() -> None:
     token = env("BOT_TOKEN")
     recipients = admins()
     if not dry_run() and (not token or not recipients):
-        raise SystemExit("BOT_TOKEN or ADMIN_IDS is missing")
+        raise RuntimeError("BOT_TOKEN or ADMIN_IDS is missing")
+    log.info("Media digest candidates: research=%s scripts=%s recipients=%s baseline=%s", len(research_files), len(scripts), len(recipients), state["baseline_done"])
     for research in research_files:
         if state["research"].get(research.name) == fingerprint(research):
             continue
@@ -226,7 +238,7 @@ def main() -> None:
         for path in media.glob("research-zapadnye-idei-i-novosti-*.md"):
             state["research"].setdefault(path.name, fingerprint(path))
         state_save(state)
-    print(f"Done: research={len(research_files)}, scripts={len(scripts)}, dry_run={dry_run()}")
+    log.info("Media digest done: research=%s scripts=%s dry_run=%s", len(research_files), len(scripts), dry_run())
 
 
 if __name__ == "__main__":
