@@ -121,7 +121,7 @@ def build_app(db, bot) -> web.Application:
 
     @routes.get("/health")
     async def health(_):
-        return web.Response(text="ok")
+        return web.Response(text="ok-media-digest-v1")
 
     @routes.get("/login")
     async def login_get(request):

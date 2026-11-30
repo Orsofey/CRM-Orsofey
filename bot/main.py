@@ -33,6 +33,8 @@ async def main():
     dp.include_routers(tracking.router, admin.router, payments.router, funnel.router)
     await web.start(db, bot)                    # панель CRM на порту PORT (по умолчанию 8080)
     asyncio.create_task(scheduler.run(bot, db))
+    asyncio.create_task(scheduler.run_media_digest())
+    logging.info("Media digest task scheduled")
     asyncio.create_task(scheduler.run_publish(bot, db))
     await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
 
