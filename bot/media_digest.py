@@ -206,6 +206,7 @@ def main() -> None:
     recipients = admins()
     if not dry_run() and (not token or not recipients):
         raise RuntimeError("BOT_TOKEN or ADMIN_IDS is missing")
+    log.info("Media digest recipients: %s", recipients)
     log.info("Media digest candidates: research=%s scripts=%s recipients=%s baseline=%s", len(research_files), len(scripts), len(recipients), state["baseline_done"])
     for research in research_files:
         if state["research"].get(research.name) == fingerprint(research):
