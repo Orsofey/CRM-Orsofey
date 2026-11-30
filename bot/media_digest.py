@@ -17,7 +17,7 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-STATE_PATH = ROOT / "data" / "media_digest_state.json"
+STATE_PATH = Path(os.environ.get("MEDIA_DIGEST_STATE_PATH", str(ROOT / "data" / "media_digest_state.json")))
 BOT_API = "https://api.telegram.org"
 
 
