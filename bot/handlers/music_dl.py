@@ -81,17 +81,29 @@ class MusicDownloader:
 
         info = self._search(query)
         if not info or not info.get("url"):
+            log.warning("music search returned nothing for %r", query)
             return None, title, artist
 
         try:
             opts = self._ydl_opts(outtmpl)
             with yt_dlp.YoutubeDL(opts) as ydl:
                 ydl.download([info["url"]])
-        except Exception:
-            return None, title, artist
+        except Exception as exc:
+            # фолбэк: без mux (ffmpeg может отсутствовать в контейнере) — берём как есть
+            log.warning("music download mux failed (%s), fallback to bestaudio", exc)
+            try:
+                fb_opts = dict(opts)
+                fb_opts["format"] = "bestaudio/best"
+                fb_opts.pop("postprocessors", None)
+                with yt_dlp.YoutubeDL(fb_opts) as ydl:
+                    ydl.download([info["url"]])
+            except Exception as exc2:
+                log.exception("music download fallback failed")
+                return None, title, artist
 
         candidates = sorted(self.dir.glob(f"{safe_title}.*"))
         if not candidates:
+            log.warning("no file found for %r in %s", query, self.dir)
             return None, title, artist
 
         path = candidates[0]
