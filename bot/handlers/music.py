@@ -10,42 +10,48 @@
 2) Локальное скачивание через music_dl (без рекламы).
 3) Отправка audio с подписью «🎧 <название> / 🎤 <исполнитель>».
 """
+import asyncio
+import html
 import logging
-from pathlib import Path
+import re
+from urllib.parse import quote_plus
 
 from aiogram import Router, F
-from aiogram.filters import Command
-from aiogram.types import Message, CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup
+from aiogram.filters import Command, CommandObject
+from aiogram.types import (
+    Message, CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, FSInputFile,
+)
 
-from ..config import cfg
-from .send import answer, answer_audio, edit_text, delete
-from .music_dl import make_progress_message, make_success_message, make_not_found_message, make_error_message
+from ..music_dl import (
+    MusicDownloader, make_progress_message, make_success_message,
+    make_not_found_message, make_error_message,
+)
 
 log = logging.getLogger("crm.music")
 router = Router(name="music")
 
-
-def _downloader():
-    # Ленивый импорт: yt-dlp может отсутствовать в venv на сервере — бот всё равно стартует,
-    # а /music ответит понятной ошибкой вместо падения всего процесса.
-    from .music_dl import MusicDownloader
-    return MusicDownloader()
+_DOWNLOADER = MusicDownloader()
 
 
-_DOWNLOADER = _downloader()
+def _cut_bytes(text: str, limit: int) -> str:
+    """Обрезает строку так, чтобы в UTF-8 она занимала не больше limit байт."""
+    return text.encode("utf-8")[:limit].decode("utf-8", errors="ignore")
 
 
 def _keyboard(query: str) -> InlineKeyboardMarkup:
-    btn_try = InlineKeyboardButton(text="🔄 Попробовать ещё", callback_data=f"music_retry:{query[:64]}")
+    # callback_data в Telegram ≤ 64 БАЙТ (кириллица = 2 байта на символ)
+    prefix = "music_retry:"
+    data = prefix + _cut_bytes(query, 64 - len(prefix.encode("utf-8")))
+    btn_try = InlineKeyboardButton(text="🔄 Попробовать ещё", callback_data=data)
     btn_open = InlineKeyboardButton(
         text="🎧 Открыть в Яндекс Музыке",
-        url=f"https://music.yandex.ru/search?text={query.replace(' ', '+')}",
+        url="https://music.yandex.ru/search?text=" + quote_plus(query),
     )
     return InlineKeyboardMarkup(inline_keyboard=[[btn_try, btn_open]])
 
 
 @router.message(Command("music"))
-async def cmd_music(message: Message, command: Command) -> None:
+async def cmd_music(message: Message, command: CommandObject) -> None:
     query = (command.args or "").strip()
     if not query:
         await message.answer("🎵 Пришлите название песни или ссылку. Пример: <i>Believer Imagine Dragons</i>", parse_mode="HTML")
@@ -63,30 +69,49 @@ async def on_download_phrase(message: Message) -> None:
 
 
 async def _process(message: Message, query: str) -> None:
-    wait_msg = await answer(message, make_progress_message(query), parse_mode="HTML", reply_markup=_keyboard(query))
+    wait_msg = await message.answer(
+        make_progress_message(html.escape(query)),
+        parse_mode="HTML",
+        reply_markup=_keyboard(query),
+    )
     try:
-        path, title, artist = _DOWNLOADER.download(query)
-    except Exception as exc:
+        # yt-dlp синхронный и долгий — выносим в поток, чтобы не вешать бота
+        path, title, artist = await asyncio.to_thread(_DOWNLOADER.download, query)
+    except Exception:
         log.exception("music download failed")
-        await edit_text(wait_msg, make_error_message(), parse_mode="HTML")
+        await wait_msg.edit_text(make_error_message(), parse_mode="HTML")
         return
 
     if not path or not path.exists():
-        await edit_text(wait_msg, make_not_found_message(query), parse_mode="HTML")
+        await wait_msg.edit_text(make_not_found_message(html.escape(query)), parse_mode="HTML")
         return
 
-    caption = make_success_message(title, artist)
+    caption = make_success_message(html.escape(title), html.escape(artist))
     try:
-        with open(path, "rb") as f:
-            await answer_audio(message, audio=f, title=title, performer=artist, caption=caption,
-                             parse_mode="HTML", reply_markup=_keyboard(query))
+        # ВАЖНО: aiogram 3 принимает только InputFile | str (file_id/URL).
+        # Открытый файл (open(...)), Path, None или bytes дают
+        # ValidationError: 2 validation errors for SendAudio.
+        await message.answer_audio(
+            audio=FSInputFile(path, filename=path.name),
+            title=title,
+            performer=artist,
+            caption=caption,
+            parse_mode="HTML",
+            reply_markup=_keyboard(query),
+        )
         try:
-            await delete(wait_msg)
+            await wait_msg.delete()
         except Exception:
             pass
-    except Exception as exc:
+    except Exception:
         log.exception("telegram send failed")
-        await edit_text(wait_msg, make_error_message(), parse_mode="HTML")
+        await wait_msg.edit_text(make_error_message(), parse_mode="HTML")
+    finally:
+        # не копим файлы на диске контейнера
+        try:
+            path.unlink(missing_ok=True)
+        except Exception:
+            log.warning("не удалось удалить %s", path)
 
 
 @router.callback_query(F.data.startswith("music_retry:"))
@@ -96,7 +121,7 @@ async def on_retry(callback: CallbackQuery) -> None:
         await callback.answer("Нет запроса для повтора")
         return
     await callback.answer("Повторяю…")
-    # переиспользуем _process с тем же chat_id
+    # переиспользуем _process, но с тем же chat_id
     class FakeMsg:
         def __init__(self, message):
             self._m = message
