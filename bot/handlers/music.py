@@ -18,6 +18,7 @@ from aiogram.filters import Command
 from aiogram.types import Message, CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup
 
 from ..config import cfg
+from .send import answer, answer_audio, edit_text, delete
 
 log = logging.getLogger("crm.music")
 router = Router(name="music")
@@ -27,7 +28,6 @@ def _downloader():
     # Ленивый импорт: yt-dlp может отсутствовать в venv на сервере — бот всё равно стартует,
     # а /music ответит понятной ошибкой вместо падения всего процесса.
     from .music_dl import MusicDownloader, make_progress_message, make_success_message, make_not_found_message, make_error_message
-    from .send import answer, answer_audio, edit_text, delete
     return MusicDownloader(), make_progress_message, make_success_message, make_not_found_message, make_error_message
 
 
