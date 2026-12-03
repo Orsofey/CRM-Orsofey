@@ -218,9 +218,9 @@ async def migrate(db):
     # Скрытые аккаунты соцсетей: их ролики, подписчики и люди с их роликов не попадают в воронку и аналитику
     for v in ("content_v", "channel_stats_v", "users_v"):
         await db.execute(f"DROP VIEW IF EXISTS {v}")
-    await db.execute(f"CREATE VIEW content_v AS SELECT * FROM content WHERE {VISIBLE_SQL}")
-    await db.execute(f"CREATE VIEW channel_stats_v AS SELECT * FROM channel_stats WHERE {VISIBLE_SQL}")
-    await db.execute("CREATE VIEW users_v AS SELECT * FROM users WHERE source IS NULL OR source NOT IN "
+    await db.execute("CREATE VIEW IF NOT EXISTS content_v AS SELECT * FROM content WHERE {VISIBLE_SQL}")
+    await db.execute("CREATE VIEW IF NOT EXISTS channel_stats_v AS SELECT * FROM channel_stats WHERE {VISIBLE_SQL}")
+    await db.execute("CREATE VIEW IF NOT EXISTS users_v AS SELECT * FROM users WHERE source IS NULL OR source NOT IN "
                      f"(SELECT code FROM content WHERE NOT ({VISIBLE_SQL}))")
     # старым записям — платформу по метке и «первый источник»
     cur = await db.execute("SELECT id, source FROM users WHERE platform IS NULL")
