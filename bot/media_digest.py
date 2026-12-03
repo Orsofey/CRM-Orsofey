@@ -143,6 +143,10 @@ def script_number(path: Path) -> int:
     return int(match.group(1))
 
 
+def norm_title(title: str) -> str:
+    return re.sub(r"[^\w]+", " ", title.lower()).strip()
+
+
 def research_digest(path: Path) -> str:
     choices = []
     for line in path.read_text(encoding="utf-8").splitlines():
@@ -216,12 +220,21 @@ def main() -> None:
             send_text(token, admin, text)
         state["research"][research.name] = fingerprint(research)
         state_save(state)
+    seen_titles = {t for t in state.setdefault("titles", [])}
     for script in scripts:
         if state["scripts"].get(script.name) == fingerprint(script):
             continue
         data = json.loads(script.read_text(encoding="utf-8"))
         number = script_number(script)
         title = data["title"]
+        key = norm_title(title)
+        if key in seen_titles:
+            log.warning("Skip duplicate script #%s: %s", number, title)
+            state["scripts"][script.name] = fingerprint(script)
+            state_save(state)
+            continue
+        seen_titles.add(key)
+        state["titles"] = sorted(seen_titles)
         stats = stats_digest(number)
         text = f"Новый сценарий №{number}\n\n{title}\n\n{stats}"
         docx = script.with_suffix(".docx")
@@ -236,6 +249,13 @@ def main() -> None:
         state["baseline_done"] = True
         for path in media.glob("scenariy-*.json"):
             state["scripts"].setdefault(path.name, fingerprint(path))
+            try:
+                state.setdefault("titles", [])
+                k = norm_title(json.loads(path.read_text(encoding="utf-8"))["title"])
+                if k not in state["titles"]:
+                    state["titles"].append(k)
+            except (ValueError, KeyError, OSError):
+                pass
         for path in media.glob("research-zapadnye-idei-i-novosti-*.md"):
             state["research"].setdefault(path.name, fingerprint(path))
         state_save(state)
