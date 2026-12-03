@@ -17,7 +17,7 @@ from aiogram import Router, F
 from aiogram.filters import Command
 from aiogram.types import Message, CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup
 
-from .config import cfg
+from ..config import cfg
 from .music_dl import MusicDownloader, make_progress_message, make_success_message, make_not_found_message, make_error_message
 
 log = logging.getLogger("crm.music")
