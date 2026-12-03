@@ -32,6 +32,9 @@ def _downloader():
     return MusicDownloader()
 
 
+_DOWNLOADER = _downloader()
+
+
 def _keyboard(query: str) -> InlineKeyboardMarkup:
     btn_try = InlineKeyboardButton("🔄 Попробовать ещё", callback_data=f"music_retry:{query[:64]}")
     btn_open = InlineKeyboardButton(
