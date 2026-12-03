@@ -71,6 +71,53 @@ class MusicDownloader:
             except Exception:
                 return None
 
+    MAX_TRACK_SECONDS = 20 * 60  # длинные миксы/сеты в выдачу не берём
+
+    def search_many(self, query: str, limit: int = 20) -> list:
+        """Список результатов для кнопок: [{id, title, artist, duration, url}]."""
+        if yt_dlp is None:
+            raise RuntimeError("yt-dlp не установлен: pip install yt-dlp")
+        opts = {"quiet": True, "no_warnings": True, "extract_flat": True, "noplaylist": True}
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            res = ydl.extract_info(f"ytsearch{limit}:{query}", download=False) or {}
+        out, seen = [], set()
+        for e in res.get("entries") or []:
+            if not e or not e.get("id") or e["id"] in seen:
+                continue
+            dur = e.get("duration")
+            if dur and dur > self.MAX_TRACK_SECONDS:
+                continue
+            seen.add(e["id"])
+            artist, title = split_artist_title(e.get("title") or "", e.get("uploader") or e.get("channel") or "")
+            out.append({
+                "id": e["id"],
+                "title": title,
+                "artist": artist,
+                "duration": dur,
+                "url": e.get("url") or f"https://www.youtube.com/watch?v={e['id']}",
+            })
+        return out
+
+    def download_id(self, video_id: str) -> Tuple[Optional[Path], str, str, Optional[int]]:
+        """Скачивает конкретный трек. Возвращает (путь, название, исполнитель, длительность)."""
+        if yt_dlp is None:
+            raise RuntimeError("yt-dlp не установлен: pip install yt-dlp")
+        base = "t_" + uuid.uuid4().hex[:10]
+        outtmpl = str(self.dir / f"{base}.%(ext)s")
+        url = f"https://www.youtube.com/watch?v={video_id}"
+        with yt_dlp.YoutubeDL(self._ydl_opts(outtmpl)) as ydl:
+            info = ydl.extract_info(url, download=True) or {}
+        files = [
+            Path(c) for c in sorted(glob.glob(glob.escape(str(self.dir / base)) + ".*"))
+            if not c.endswith((".part", ".ytdl", ".json"))
+        ]
+        if not files:
+            return None, "", "", None
+        artist, title = split_artist_title(info.get("title") or "", info.get("uploader") or "")
+        artist = info.get("artist") or artist
+        title = info.get("track") or title
+        return files[0], title, artist, info.get("duration")
+
     def download(self, query: str) -> Tuple[Optional[Path], str, str]:
         query = (query or "").strip()
         m = _QUERY_RE.match(query)
@@ -120,6 +167,26 @@ class MusicDownloader:
             pass
 
         return path, title, artist
+
+
+def fmt_duration(seconds) -> str:
+    """263 -> '4:23', 3725 -> '1:02:05', None -> '–:––'."""
+    try:
+        sec = int(seconds)
+    except (TypeError, ValueError):
+        return "–:––"
+    h, rem = divmod(sec, 3600)
+    m, sec = divmod(rem, 60)
+    return f"{h}:{m:02d}:{sec:02d}" if h else f"{m}:{sec:02d}"
+
+
+def split_artist_title(raw_title: str, uploader: str = "") -> Tuple[str, str]:
+    """('Mr.Kitty - After Dark', 'Mr.Kitty - Topic') -> ('Mr.Kitty', 'After Dark')."""
+    uploader = re.sub(r"\s*-\s*Topic$", "", uploader or "").strip()
+    m = re.match(r"^\s*(?P<a>.+?)\s+[—–-]\s+(?P<t>.+?)\s*$", raw_title or "")
+    if m:
+        return m["a"].strip(), m["t"].strip()
+    return (uploader or "Исполнитель"), (raw_title or "Без названия").strip()
 
 
 def make_progress_message(query: str) -> str:
