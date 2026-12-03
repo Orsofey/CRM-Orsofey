@@ -168,6 +168,10 @@ async def connect(path: str | None = None) -> aiosqlite.Connection:
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     db = await aiosqlite.connect(path)
     db.row_factory = aiosqlite.Row
+    # PRAGMA-настройки для производительности
+    await db.execute("PRAGMA journal_mode=WAL")
+    await db.execute("PRAGMA synchronous=NORMAL")
+    await db.execute("PRAGMA busy_timeout=5000")
     await db.executescript(SCHEMA)
     await migrate(db)
     await db.commit()
@@ -186,6 +190,17 @@ async def migrate(db):
         if col not in have:
             await db.execute(f"ALTER TABLE content ADD COLUMN {col} {typ}")
     await db.execute("CREATE INDEX IF NOT EXISTS ix_content_ext ON content(ext_id)")
+    # Индексы для ускорения часто используемых фильтров
+    await db.execute("CREATE INDEX IF NOT EXISTS ix_users_blocked ON users(blocked)")
+    await db.execute("CREATE INDEX IF NOT EXISTS ix_users_source ON users(source)")
+    await db.execute("CREATE INDEX IF NOT EXISTS ix_users_platform ON users(platform)")
+    await db.execute("CREATE INDEX IF NOT EXISTS ix_users_lead_status ON users(lead_status)")
+    await db.execute("CREATE INDEX IF NOT EXISTS ix_users_last_seen ON users(last_seen)")
+    await db.execute("CREATE INDEX IF NOT EXISTS ix_users_paid_at ON users(paid_at)")
+    await db.execute("CREATE INDEX IF NOT EXISTS ix_posts_publish_at ON posts(publish_at)")
+    await db.execute("CREATE INDEX IF NOT EXISTS ix_post_targets_status_mode ON post_targets(post_id, status, mode)")
+    await db.execute("CREATE INDEX IF NOT EXISTS ix_channel_stats_platform_at ON channel_stats(platform, at)")
+    await db.execute("CREATE INDEX IF NOT EXISTS ix_content_platform ON content(platform)")
     cur = await db.execute("PRAGMA table_info(posts)")
     have_p = {r[1] for r in await cur.fetchall()}
     for col, typ in (("ptype", "TEXT DEFAULT 'video'"), ("files", "TEXT"), ("adult", "TEXT DEFAULT ''"), ("tags", "TEXT DEFAULT ''"),

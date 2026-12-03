@@ -27,7 +27,7 @@ async def _videos(db, platform: str | None = None) -> list[dict]:
         f"c.created_at, c.synced, c.ext_id, COUNT(u.id) AS people, SUM(u.paid_at IS NOT NULL) AS paid "
         f"FROM content_v c LEFT JOIN users u ON u.source=c.code WHERE {w} GROUP BY c.code", a)
     out = []
-    for r in await cur.fetchall():
+    async for r in cur:
         v = dict(r)
         v["views"], v["likes"], v["comments"] = v["views"] or 0, v["likes"] or 0, v["comments"] or 0
         v["people"], v["paid"] = v["people"] or 0, v["paid"] or 0
@@ -48,7 +48,7 @@ async def _snapshots(db, codes: list[str], since: int) -> dict[str, list]:
         q = ",".join("?" * len(part))
         cur = await db.execute(f"SELECT code, at, views, likes, comments FROM content_stats WHERE code IN ({q}) AND at >= ? "
                                f"ORDER BY code, at", part + [since])
-        for code, at, v, l, c in await cur.fetchall():
+        async for r in cur:
             out.setdefault(code, []).append((at, v or 0, l or 0, c or 0))
     return out
 
@@ -182,6 +182,7 @@ async def analytics(db, days: int = 30, platform: str | None = None, all_time: b
             "likes": sum(v["likes"] for v in pv),
         })
     rows = [r for r in rows if r["connected"]]          # только подключённые соцсети
+    rows.sort(key=lambda r: r["views"], reverse=True)   # сначала соцсети с большими просмотрами
     sel = [r for r in rows if not platform or platform == "all" or r["platform"] == platform]
     # ---- топы
     for v in vids:
@@ -209,8 +210,9 @@ async def analytics(db, days: int = 30, platform: str | None = None, all_time: b
             "total_views": sum(v["views"] for v in vids),
         },
         "daily": {"days": day_list, "series": [{"platform": p, "values": [daily[p][d] for d in day_list]}
-                                               for p in PLATS if any(daily[p].values())
-                                               and (not platform or platform == "all" or p == platform)]},
+                                               for p in sorted([p for p in PLATS if any(daily[p].values())
+                                                               and (not platform or platform == "all" or p == platform)],
+                                                              key=lambda p: gained.get(p, 0), reverse=True)]},
         "platforms": rows, "top_now": slim(top_now), "top_fresh": slim(top_fresh), "top_bot": slim(top_bot),
     }
     if all_time:   # за всё время честнее показывать все просмотры роликов, а не только прирост с момента подключения CRM
