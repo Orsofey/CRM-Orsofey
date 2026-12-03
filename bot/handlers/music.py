@@ -16,7 +16,6 @@ from pathlib import Path
 from aiogram import Router, F
 from aiogram.filters import Command
 from aiogram.types import Message, CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup
-from aiogram.utils.formatting import as_html
 
 from .config import cfg
 from .music_dl import MusicDownloader, make_progress_message, make_success_message, make_not_found_message, make_error_message
@@ -98,7 +97,7 @@ async def on_retry(callback: CallbackQuery) -> None:
         await callback.answer("Нет запроса для повтора")
         return
     await callback.answer("Повторяю…")
-    # переиспользуем _process, но с тем же chat_id
+    # переиспользуем _process с тем же chat_id
     class FakeMsg:
         def __init__(self, message):
             self._m = message
