@@ -27,6 +27,7 @@ def _downloader():
     # Ленивый импорт: yt-dlp может отсутствовать в venv на сервере — бот всё равно стартует,
     # а /music ответит понятной ошибкой вместо падения всего процесса.
     from .music_dl import MusicDownloader, make_progress_message, make_success_message, make_not_found_message, make_error_message
+    from .send import answer, answer_audio, edit_text, delete
     return MusicDownloader(), make_progress_message, make_success_message, make_not_found_message, make_error_message
 
 
@@ -58,40 +59,30 @@ async def on_download_phrase(message: Message) -> None:
 
 
 async def _process(message: Message, query: str) -> None:
-    wait_msg = await message.answer(
-        make_progress_message(query),
-        parse_mode="HTML",
-        reply_markup=_keyboard(query),
-    )
+    wait_msg = await answer(message, make_progress_message(query), parse_mode="HTML", reply_markup=_keyboard(query))
     try:
         path, title, artist = _DOWNLOADER.download(query)
     except Exception as exc:
         log.exception("music download failed")
-        await wait_msg.edit_text(make_error_message(), parse_mode="HTML")
+        await edit_text(wait_msg, make_error_message(), parse_mode="HTML")
         return
 
     if not path or not path.exists():
-        await wait_msg.edit_text(make_not_found_message(query), parse_mode="HTML")
+        await edit_text(wait_msg, make_not_found_message(query), parse_mode="HTML")
         return
 
     caption = make_success_message(title, artist)
     try:
         with open(path, "rb") as f:
-            await message.answer_audio(
-                audio=f,
-                title=title,
-                performer=artist,
-                caption=caption,
-                parse_mode="HTML",
-                reply_markup=_keyboard(query),
-            )
+            await answer_audio(message, audio=f, title=title, performer=artist, caption=caption,
+                             parse_mode="HTML", reply_markup=_keyboard(query))
         try:
-            await wait_msg.delete()
+            await delete(wait_msg)
         except Exception:
             pass
     except Exception as exc:
         log.exception("telegram send failed")
-        await wait_msg.edit_text(make_error_message(), parse_mode="HTML")
+        await edit_text(wait_msg, make_error_message(), parse_mode="HTML")
 
 
 @router.callback_query(F.data.startswith("music_retry:"))
