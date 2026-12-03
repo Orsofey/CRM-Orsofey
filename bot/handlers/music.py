@@ -19,6 +19,7 @@ from aiogram.types import Message, CallbackQuery, InlineKeyboardButton, InlineKe
 
 from ..config import cfg
 from .send import answer, answer_audio, edit_text, delete
+from .music_dl import make_progress_message, make_success_message, make_not_found_message, make_error_message
 
 log = logging.getLogger("crm.music")
 router = Router(name="music")
@@ -27,8 +28,8 @@ router = Router(name="music")
 def _downloader():
     # Ленивый импорт: yt-dlp может отсутствовать в venv на сервере — бот всё равно стартует,
     # а /music ответит понятной ошибкой вместо падения всего процесса.
-    from .music_dl import MusicDownloader, make_progress_message, make_success_message, make_not_found_message, make_error_message
-    return MusicDownloader(), make_progress_message, make_success_message, make_not_found_message, make_error_message
+    from .music_dl import MusicDownloader
+    return MusicDownloader()
 
 
 def _keyboard(query: str) -> InlineKeyboardMarkup:
