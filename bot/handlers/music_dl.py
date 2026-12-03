@@ -12,10 +12,14 @@
 - ffmpeg в PATH (для mp3; m4a/opus — без ffmpeg)
 """
 import json
+import logging
 import re
+import shutil
 import subprocess
 from pathlib import Path
 from typing import Optional, Tuple
+
+log = logging.getLogger("crm.music_dl")
 
 try:
     import yt_dlp
@@ -43,16 +47,24 @@ class MusicDownloader:
         self.dir.mkdir(parents=True, exist_ok=True)
 
     def _ydl_opts(self, outtmpl: str) -> dict:
-        return {
-            "format": "bestaudio[ext=m4a]/bestaudio/best",
+        ffmpeg_path = shutil.which("ffmpeg")
+        opts = {
             "outtmpl": outtmpl,
             "quiet": True,
             "no_warnings": True,
             "noplaylist": True,
             "extract_flat": False,
-            "postprocessors": [{"key": "FFmpegMetadata", "add_metadata": True}],
-            "prefer_ffmpeg": True,
+            "prefer_ffmpeg": ffmpeg_path is not None,
         }
+        if ffmpeg_path:
+            # ffmpeg есть — можно mux в m4a (лучше для Telegram)
+            opts["format"] = "bestaudio[ext=m4a]/bestaudio/best"
+            opts["postprocessors"] = [{"key": "FFmpegMetadata", "add_metadata": True}]
+        else:
+            # ffmpeg нет — качаем как есть (opus/webm), Telegram принимает как audio
+            opts["format"] = "bestaudio/best"
+            opts.pop("postprocessors", None)
+        return opts
 
     def _search(self, query: str) -> Optional[dict]:
         if yt_dlp is None:
@@ -90,7 +102,7 @@ class MusicDownloader:
                 ydl.download([info["url"]])
         except Exception as exc:
             # фолбэк: без mux (ffmpeg может отсутствовать в контейнере) — берём как есть
-            log.warning("music download mux failed (%s), fallback to bestaudio", exc)
+            print(f"[crm.music_dl] mux failed ({exc}), fallback to bestaudio/best")
             try:
                 fb_opts = dict(opts)
                 fb_opts["format"] = "bestaudio/best"
@@ -98,7 +110,7 @@ class MusicDownloader:
                 with yt_dlp.YoutubeDL(fb_opts) as ydl:
                     ydl.download([info["url"]])
             except Exception as exc2:
-                log.exception("music download fallback failed")
+                print(f"[crm.music_dl] fallback failed: {exc2}")
                 return None, title, artist
 
         candidates = sorted(self.dir.glob(f"{safe_title}.*"))
