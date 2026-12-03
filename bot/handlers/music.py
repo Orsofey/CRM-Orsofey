@@ -36,9 +36,9 @@ _DOWNLOADER = _downloader()
 
 
 def _keyboard(query: str) -> InlineKeyboardMarkup:
-    btn_try = InlineKeyboardButton("🔄 Попробовать ещё", callback_data=f"music_retry:{query[:64]}")
+    btn_try = InlineKeyboardButton(text="🔄 Попробовать ещё", callback_data=f"music_retry:{query[:64]}")
     btn_open = InlineKeyboardButton(
-        "🎧 Открыть в Яндекс Музыке",
+        text="🎧 Открыть в Яндекс Музыке",
         url=f"https://music.yandex.ru/search?text={query.replace(' ', '+')}",
     )
     return InlineKeyboardMarkup(inline_keyboard=[[btn_try, btn_open]])
