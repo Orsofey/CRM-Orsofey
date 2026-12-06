@@ -48,8 +48,8 @@ async def _snapshots(db, codes: list[str], since: int) -> dict[str, list]:
         q = ",".join("?" * len(part))
         cur = await db.execute(f"SELECT code, at, views, likes, comments FROM content_stats WHERE code IN ({q}) AND at >= ? "
                                f"ORDER BY code, at", part + [since])
-        async for r in cur:
-            out.setdefault(code, []).append((at, v or 0, l or 0, c or 0))
+        async for code, at, views, likes, comments in cur:
+            out.setdefault(code, []).append((at, views or 0, likes or 0, comments or 0))
     return out
 
 
