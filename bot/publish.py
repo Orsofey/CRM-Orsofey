@@ -389,8 +389,22 @@ async def make_auto(db, target_id: int) -> str | None:
 
 
 async def retry(db, target_id: int):
-    await db.execute("UPDATE post_targets SET status=CASE mode WHEN 'auto' THEN 'queued' ELSE 'ready' END, error=NULL, state=NULL, "
-                     "updated_at=? WHERE id=? AND status='error'", (dbm.now(), target_id))
+    row = await (await db.execute("SELECT platform,state FROM post_targets WHERE id=? AND status='error'",
+                                  (target_id,))).fetchone()
+    if not row:
+        return
+    state = json.loads(row[1] or "{}")
+    if row[0] in MULTI:
+        for entry in state.get("accs", {}).values():
+            if entry.get("error"):
+                keep = {k: entry[k] for k in ("video", "guid") if k in entry} if row[0] == "vk" else {}
+                entry.clear()
+                entry.update(keep)
+    else:
+        state = {}
+    await db.execute("UPDATE post_targets SET status=CASE mode WHEN 'auto' THEN 'queued' ELSE 'ready' END, "
+                     "error=NULL,state=?,updated_at=? WHERE id=? AND status='error'",
+                     (json.dumps(state), dbm.now(), target_id))
     await db.commit()
 
 
@@ -477,7 +491,7 @@ async def _publish_multi(db, t: dict):
     res, waiting, errs = state.setdefault("accs", {}), False, []
     for a in accs:
         st = res.setdefault(str(a["id"]), {})
-        if st.get("url") or st.get("error"):
+        if st.get("ext") or st.get("url") or st.get("error"):
             continue
         try:
             if t["platform"] == "bs":
@@ -503,15 +517,20 @@ async def _publish_multi(db, t: dict):
         if r.get("wait"):
             waiting = True
         else:
-            st.update(url=r["url"], ext=r["ext"], note=r.get("note", ""), name=a["name"], acc=a["id"])
+            st.update(draft=r.get("draft", False), url=r["url"], ext=r["ext"], note=r.get("note", ""), name=a["name"], acc=a["id"])
     await db.execute("UPDATE post_targets SET state=?, updated_at=? WHERE id=?", (json.dumps(state, ensure_ascii=False), dbm.now(), t["id"]))
     if waiting:
         await db.execute("UPDATE post_targets SET status='processing' WHERE id=?", (t["id"],))
         await db.commit()
         return
-    ok = [x for x in res.values() if x.get("url")]
+    ok = [x for x in res.values() if x.get("ext") or x.get("url")]
     bad = [f"{x.get('name') or ''} {x['error']}".strip() for x in res.values() if x.get("error")]
     notes = "; ".join(x["note"] for x in ok if x.get("note"))
+    if any(x.get("draft") for x in ok):
+        await db.execute("UPDATE post_targets SET status='ready',mode='manual',error=?,updated_at=? WHERE id=?",
+                         (notes + " " + "; ".join(bad), dbm.now(), t["id"]))
+        await db.commit()
+        return
     if not ok and res and all(x.get("manual") for x in res.values() if x.get("error")):
         # нет права или API для такого поста — не ошибка: выкладываешь сам по готовому (файл и подписи — в карточке поста)
         await db.execute("UPDATE post_targets SET mode='manual', status='ready', error=?, state=NULL, updated_at=? WHERE id=?",
@@ -522,7 +541,10 @@ async def _publish_multi(db, t: dict):
     if not ok:
         await db.commit()
         raise RuntimeError("; ".join(bad) or "не вышло")
-    err = ("Не везде: " + "; ".join(bad)) if bad else (notes or None)
+    if bad:
+        await db.commit()
+        raise RuntimeError("Не везде: " + "; ".join(bad))
+    err = notes or None
     await db.execute("UPDATE post_targets SET status='done', url=?, ext_id=?, error=?, updated_at=? WHERE id=?",
                      (ok[0]["url"], ok[0]["ext"], err, dbm.now(), t["id"]))
     await db.execute("UPDATE content SET url=?, ext_id=COALESCE(ext_id, ?), account=COALESCE(account, ?), published_at=? WHERE code=?",

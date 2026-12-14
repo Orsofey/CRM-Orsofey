@@ -1,5 +1,6 @@
 """Веб-сервер внутри бота: панель CRM (+ приложение на телефон), API и ссылка на скачивание с учётом перехода."""
-import hmac, json, logging, os, secrets, time
+import gzip, hmac, json, logging, os, secrets, time
+from functools import lru_cache
 from aiohttp import web
 from . import api, db as dbm, runtime, workspaces
 from .config import cfg
@@ -60,6 +61,13 @@ def _session_response(data: dict, ws: str) -> web.Response:
     resp = web.json_response(dict(data, token=tok))
     resp.set_cookie(COOKIE, tok, max_age=90 * 86400, httponly=True, samesite="Lax", secure=cfg.public_url.startswith("https"))
     return resp
+
+
+@lru_cache(maxsize=1)
+def _panel_html(path: str, mtime: int):
+    with open(path, "rb") as file:
+        raw = file.read()
+    return raw, gzip.compress(raw, compresslevel=5, mtime=0)
 
 
 def build_app(db, bot) -> web.Application:
@@ -293,7 +301,12 @@ def build_app(db, bot) -> web.Application:
             return web.Response(body=data["__file__"], headers={
                 "Content-Type": data["ctype"], "Cache-Control": "no-store",
                 "Content-Disposition": f"attachment; filename=\"{data['name']}\"; filename*=UTF-8''{quote(data['name'])}"})
-        return web.json_response(data, status=status, dumps=lambda o: json.dumps(o, ensure_ascii=False, default=str))
+        resp = web.json_response(data, status=status, dumps=lambda o: json.dumps(
+            o, ensure_ascii=False, default=str, separators=(",", ":")), headers={"Cache-Control": "no-store"})
+        if request.method == "GET" and len(resp.body or b"") > 4096:
+            resp.enable_compression()
+            resp.headers["Vary"] = "Accept-Encoding"
+        return resp
 
     async def static_file(name: str, ctype: str | None = None, cache: str = "no-cache"):
         path = os.path.join(STATIC, name)
@@ -303,8 +316,18 @@ def build_app(db, bot) -> web.Application:
         return resp
 
     @routes.get("/")
-    async def index(_):
-        return await static_file("index.html")
+    async def index(request):
+        path = os.path.join(STATIC, "index.html")
+        stamp = os.stat(path).st_mtime_ns
+        headers = {"Cache-Control": "no-cache", "Vary": "Accept-Encoding", "ETag": f'W/"{stamp}"'}
+        if request.headers.get("If-None-Match") == headers["ETag"]:
+            return web.Response(status=304, headers=headers)
+        raw, compressed = _panel_html(path, stamp)
+        encodings = request.headers.get("Accept-Encoding", "").lower().split(",")
+        if "gzip" in (s.strip() for s in encodings):
+            headers["Content-Encoding"] = "gzip"
+            raw = compressed
+        return web.Response(body=raw, content_type="text/html", charset="utf-8", headers=headers)
 
     @routes.get("/manifest.webmanifest")
     async def manifest(_):

@@ -23,7 +23,7 @@ async def _videos(db, platform: str | None = None) -> list[dict]:
         w += " AND c.platform=?"
         a.append(platform)
     cur = await db.execute(
-        f"SELECT c.code, c.platform, c.kind, c.title, c.url, c.keyword, c.views, c.likes, c.comments, c.published_at, "
+        f"SELECT c.code, c.platform, c.kind, c.title, c.url, c.cover, c.keyword, c.views, c.likes, c.comments, c.published_at, "
         f"c.created_at, c.synced, c.ext_id, COUNT(u.id) AS people, SUM(u.paid_at IS NOT NULL) AS paid "
         f"FROM content_v c LEFT JOIN users u ON u.source=c.code WHERE {w} GROUP BY c.code", a)
     out = []
@@ -325,18 +325,19 @@ def insights(res: dict, vids: list, mature: list) -> list[dict]:
     meds = {}
     for v in mature:
         meds.setdefault(v["platform"], []).append(v["views"])
+    platform_medians = {p: _med(values) for p, values in meds.items()}
     hits = [v for v in vids if v["published_at"] >= dbm.now() - res["days"] * 86400 and meds.get(v["platform"])
-            and len(meds[v["platform"]]) >= 4 and v["views"] >= 3 * _med(meds[v["platform"]]) and v["views"] > 500]
+            and len(meds[v["platform"]]) >= 4 and platform_medians[v["platform"]] and v["views"] >= 3 * platform_medians[v["platform"]] and v["views"] > 500]
     for v in sorted(hits, key=lambda v: v["views"], reverse=True)[:2]:
         out.append({"type": "good", "text": f"Хит: «{(v['title'] or v['code'])[:60]}» ({v['platform']}) — {_fmt(v['views'])} просмотров, "
-                                           f"в {v['views'] / _med(meds[v['platform']]):.0f} раз больше обычного. Сними продолжение или перевыложи в другие соцсети."})
+                                           f"в {v['views'] / platform_medians[v['platform']]:.0f} раз больше обычного. Сними продолжение или перевыложи в другие соцсети."})
     # лучший день недели — по медиане просмотров роликов за 90 дней
     recent = [v for v in mature if v["published_at"] >= dbm.now() - 90 * 86400]
     if len(recent) >= 10:
         by_wd: dict[int, list] = {}
         for v in recent:
             by_wd.setdefault(dt.datetime.fromtimestamp(v["published_at"], tz()).weekday(), []).append(
-                v["views"] / max(1, _med(meds.get(v["platform"], [1]))))
+                v["views"] / max(1, platform_medians.get(v["platform"], 1)))
         good = {d: median(x) for d, x in by_wd.items() if len(x) >= 2}
         if len(good) >= 3:
             d = max(good, key=good.get)
@@ -355,7 +356,7 @@ def insights(res: dict, vids: list, mature: list) -> list[dict]:
 
 
 async def video_detail(db, code: str) -> dict | None:
-    cur = await db.execute("SELECT * FROM content WHERE code=?", [code])
+    cur = await db.execute("SELECT * FROM content_v WHERE code=?", [code])
     r = await cur.fetchone()
     if not r:
         return None
@@ -366,8 +367,18 @@ async def video_detail(db, code: str) -> dict | None:
                            "FROM users WHERE source=?", [code])
     a, b, c, d = await cur.fetchone()
     v.update(people=a or 0, paid=b or 0, gift=c or 0, test=d or 0)
-    same = [x for x in await _videos(db, v["platform"]) if x["code"] != code and x["published_at"] < dbm.now() - 2 * 86400]
-    typ = _med([x["views"] for x in same])
+    columns = ",".join(col for _, _, col in dbm.STAGES)
+    counts = ",".join(f"COUNT({col})" for _, _, col in dbm.STAGES)
+    totals = await (await db.execute(f"SELECT {counts} FROM users WHERE source=?", [code])).fetchone()
+    v["steps"] = [{"name": name, "count": n} for (_, name, _), n in zip(dbm.STAGES, totals)]
+    rows = await db.execute(f"SELECT id, first_name, username, {columns} FROM users WHERE source=? "
+                            "ORDER BY created_at DESC, id DESC LIMIT 25", [code])
+    v["leads"] = [{"id": uid, "name": name, "username": user, "times": times}
+                  async for uid, name, user, *times in rows]
+    rows = await db.execute("SELECT COALESCE(views,0) FROM content_v WHERE platform=? AND synced IS NOT NULL "
+                            "AND code<>? AND COALESCE(published_at,created_at)<?",
+                            [v["platform"], code, dbm.now() - 2 * 86400])
+    typ = _med([x[0] async for x in rows])
     v["typical"] = typ
     v["x_typical"] = round((v["views"] or 0) / typ, 1) if typ else None
     v["fresh"] = bool((v.get("published_at") or 0) >= dbm.now() - 2 * 86400)
@@ -389,11 +400,15 @@ async def video_list(db, platform: str | None = None) -> list:
     for v in vids:
         if v["published_at"] < dbm.now() - 2 * 86400:
             meds.setdefault(v["platform"], []).append(v["views"])
+    typical = {k: _med(values) for k, values in meds.items()}
+    cutoff = dbm.now() - 7 * 86400
     for v in vids:
-        pts = [s[1] for s in snaps.get(v["code"], [])][-12:]
+        series = snaps.get(v["code"], [])
+        pts = [s[1] for s in series[-12:]]
         v["spark"] = pts if len(pts) >= 2 else []
-        v["gained_7d"] = (pts[-1] - pts[0]) if len(pts) >= 2 else None
-        m = _med(meds.get(v["platform"], []))
+        base = next((s[1] for s in reversed(series) if s[0] <= cutoff), None)
+        v["gained_7d"] = v["views"] - base if base is not None else (v["views"] if v["published_at"] >= cutoff else None)
+        m = typical.get(v["platform"], 0)
         v["x_typical"] = round(v["views"] / m, 1) if m and v["published_at"] < dbm.now() - 2 * 86400 else None
         v["fresh"] = v["published_at"] >= dbm.now() - 2 * 86400
         v["er"] = round((v["likes"] + v["comments"]) * 100 / v["views"], 1) if v["views"] else 0
