@@ -7,13 +7,14 @@ VK: посты и видео со стены сообщества/страниц
 и люди из бота сходятся в одной карточке. Если ссылки нет, ролик всё равно попадает в «Контент» (метка
 yt_<id>/yts_<id>/vk_<id>) — его просмотры считаются в охват платформы.
 """
-import json, logging, re
+import hashlib, json, logging, re
 from . import db as dbm
 from .config import cfg
 
 log = logging.getLogger(__name__)
 H = 3600
 SYNC_EVERY = 3 * H
+RECENT_EVERY = 600
 START_RE = re.compile(r"t\.me/[A-Za-z0-9_]{3,}\?start=([A-Za-z0-9_\-]{1,64})", re.I)
 DUR_RE = re.compile(r"P(?:(\d+)D)?T?(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?")
 SHORT_MAX_S = 180   # шортсы на YouTube — до 3 минут
@@ -100,38 +101,50 @@ def assign_codes(items: list[dict], default_code, keywords: list | None = None) 
 
 async def upsert_items(db, items: list[dict], source: str, account: int | None = None) -> int:
     """Записать ролики в «Контент». Если ролик раньше жил под другой меткой — переносим на новую."""
-    n = 0
+    if not items:
+        return 0
+    # Обе карты нужны для защиты от повторных меток и смены метки в описании.
+    by_id, by_code = {}, {}
+    async for label, ext in await db.execute("SELECT code,ext_id FROM content WHERE ext_id IS NOT NULL"):
+        by_code[label] = ext
+        by_id.setdefault(ext, []).append(label)
+    rows, stats = [], []
+    stamp = dbm.now()
     for it in items:
         code = dbm.clean_code(it["code"])
         if not code:
             continue
-        cur = await db.execute("SELECT code FROM content WHERE ext_id=?", (it["ext_id"],))
-        olds = [r[0] for r in await cur.fetchall()]
-        if it.get("default") and any(re.search(r"_p\d+$", o) for o in olds):
-            code = next(o for o in olds if re.search(r"_p\d+$", o))   # ролик из «Публикации» — метка остаётся его
+        olds = by_id.get(it["ext_id"], [])
+        if it.get("video_ext") and it["video_ext"] != it["ext_id"]:
+            olds = olds + by_id.get(it["video_ext"], [])
+        if olds and it.get("default"):
+            code = olds[0]
+        conflict = by_code.get(code)
+        if conflict and conflict not in (it["ext_id"], it.get("video_ext")):
+            code = olds[0] if olds else source + "_" + hashlib.sha256(it["ext_id"].encode()).hexdigest()[:20]
+        by_code[code] = it["ext_id"]
         for old in olds:
             if old != code:
+                await db.execute("UPDATE content_stats SET code=? WHERE code=?", (code, old))
+                await db.execute("UPDATE users SET source=? WHERE source=?", (code, old))
                 await db.execute("DELETE FROM content WHERE code=? AND synced=?", (old, source))
-        await db.execute(
+        metrics = tuple(int(it.get(k) or 0) for k in ("views", "likes", "comments"))
+        rows.append((code, it["platform"], it["kind"], it["title"][:200], it["url"], metrics[0], stamp,
+                     it.get("published_at"), stamp, it["ext_id"], metrics[1], metrics[2], source, account, it.get("cover"), it.get("video_ext")))
+        stats.append((code, stamp, *metrics, code, *metrics))
+    await db.executemany(
             "INSERT INTO content(code, platform, kind, title, url, keyword, views, views_at, published_at, created_at, "
-            "ext_id, likes, comments, synced, account) VALUES(?,?,?,?,?,'',?,?,?,?,?,?,?,?,?) "
+            "ext_id, likes, comments, synced, account, cover, video_ext) VALUES(?,?,?,?,?,'',?,?,?,?,?,?,?,?,?,?,?) "
             "ON CONFLICT(code) DO UPDATE SET platform=excluded.platform, kind=excluded.kind, "
             "title=CASE WHEN content.title IS NULL OR content.title='' OR content.synced IS NOT NULL THEN excluded.title ELSE content.title END, "
             "url=excluded.url, views=excluded.views, views_at=excluded.views_at, published_at=excluded.published_at, "
-            "ext_id=excluded.ext_id, likes=excluded.likes, comments=excluded.comments, synced=excluded.synced, account=excluded.account",
-            (code, it["platform"], it["kind"], it["title"][:200], it["url"], int(it["views"] or 0), dbm.now(),
-             it.get("published_at"), dbm.now(), it["ext_id"], int(it.get("likes") or 0), int(it.get("comments") or 0), source,
-             account))
-        n += 1
-        # снимок статистики для графиков роста (пишем, только если цифры изменились)
-        cur = await db.execute("SELECT views, likes, comments FROM content_stats WHERE code=? ORDER BY id DESC LIMIT 1", (code,))
-        last = await cur.fetchone()
-        now_vals = (int(it["views"] or 0), int(it.get("likes") or 0), int(it.get("comments") or 0))
-        if last is None or tuple(last) != now_vals:
-            await db.execute("INSERT INTO content_stats(code, at, views, likes, comments) VALUES(?,?,?,?,?)",
-                             (code, dbm.now()) + now_vals)
+            "ext_id=excluded.ext_id, likes=excluded.likes, comments=excluded.comments, synced=excluded.synced, account=excluded.account, cover=COALESCE(excluded.cover,content.cover), video_ext=COALESCE(excluded.video_ext,content.video_ext)", rows)
+    await db.executemany(
+        "INSERT INTO content_stats(code,at,views,likes,comments) SELECT ?,?,?,?,? WHERE NOT EXISTS ("
+        "SELECT 1 FROM (SELECT views,likes,comments FROM content_stats WHERE code=? ORDER BY at DESC,id DESC LIMIT 1) "
+        "WHERE views=? AND likes=? AND comments=?)", stats)
     await db.commit()
-    return n
+    return len(rows)
 
 
 async def record_channel(db, platform: str, followers: int | None, views: int | None = None, extra: dict | None = None,
@@ -274,7 +287,7 @@ def _iso_ts(s: str | None) -> int | None:
 YT = "https://www.googleapis.com/youtube/v3/"
 
 
-async def youtube_sync(db, fetch, key: str, acc, max_videos: int = 500) -> dict:
+async def youtube_sync(db, fetch, key: str, acc, max_videos: int | None = None) -> dict:
     """fetch(url, params) -> dict (JSON). acc — аккаунт (или просто ссылка на канал). Возвращает сводку для «Настроек»."""
     if isinstance(acc, str):
         acc = {"id": None, "ref": acc, "data": {}}
@@ -292,8 +305,8 @@ async def youtube_sync(db, fetch, key: str, acc, max_videos: int = 500) -> dict:
         raise SyncError(f"Канал «{channel}» не найден — проверь ссылку")
     ch = data["items"][0]
     uploads = ch["contentDetails"]["relatedPlaylists"]["uploads"]
-    ids, token = [], None
-    while len(ids) < max_videos:
+    ids, token, pages = [], None, set()
+    while (max_videos is None or len(ids) < max_videos):
         p = {"part": "contentDetails", "playlistId": uploads, "maxResults": 50}
         if key:
             p["key"] = key
@@ -303,6 +316,9 @@ async def youtube_sync(db, fetch, key: str, acc, max_videos: int = 500) -> dict:
         _yt_err(page)
         ids += [i["contentDetails"]["videoId"] for i in page.get("items", [])]
         token = page.get("nextPageToken")
+        if token and token in pages:
+            raise SyncError("YouTube повторил страницу")
+        pages.add(token)
         if not token:
             break
     items = []
@@ -315,6 +331,7 @@ async def youtube_sync(db, fetch, key: str, acc, max_videos: int = 500) -> dict:
             short = 0 < duration_s(v.get("contentDetails", {}).get("duration", "")) <= SHORT_MAX_S
             items.append({
                 "ext_id": "yt:" + v["id"], "vid": v["id"], "short": short,
+                "cover": ((sn.get("thumbnails") or {}).get("medium") or {}).get("url"),
                 "platform": "YouTube", "kind": "Шортс" if short else "Видео",
                 "title": sn.get("title", ""), "codes": codes_in(sn.get("description", "")),
                 "text": sn.get("title", "") + " " + sn.get("description", ""),
@@ -358,7 +375,7 @@ VK = "https://api.vk.com/method/"
 VK_V = "5.199"
 
 
-async def vk_sync(db, fetch, token: str, acc, max_posts: int = 300) -> dict:
+async def vk_sync(db, fetch, token: str, acc, max_posts: int | None = None) -> dict:
     if isinstance(acc, str):
         acc = {"id": None, "ref": acc, "data": {}}
     owner = acc["ref"]
@@ -377,7 +394,7 @@ async def vk_sync(db, fetch, token: str, acc, max_posts: int = 300) -> dict:
         owner_id = -int(obj["object_id"]) if obj.get("type") in ("group", "page", "event") else int(obj["object_id"])
         title = name
     items, offset = [], 0
-    while offset < max_posts:
+    while (max_posts is None or offset < max_posts):
         r = await fetch(VK + "wall.get", dict(base, owner_id=owner_id, count=100, offset=offset))
         _vk_err(r)
         resp = r.get("response") or {}
@@ -393,7 +410,7 @@ async def vk_sync(db, fetch, token: str, acc, max_posts: int = 300) -> dict:
                 clip = v.get("type") == "short_video" or "clip" in str(v.get("type", ""))
                 views = max(views, int(v.get("views", 0) or 0))
                 items.append({"ext_id": f"vk:{owner_id}_{p['id']}", "pid": p["id"], "platform": "VK",
-                              "kind": "Клип" if clip else "Видео", "clip": clip,
+                              "kind": "Клип" if clip else "Видео", "clip": clip, "video_ext": f"vkv:{v.get('owner_id')}_{v.get('id')}", "cover": ((v.get("image") or [{}])[-1]).get("url"),
                               "title": v.get("title") or p.get("text", "")[:80], "codes": codes_in(text), "text": text,
                               "url": f"https://vk.com/wall{owner_id}_{p['id']}", "views": views,
                               "likes": (p.get("likes") or {}).get("count", 0), "comments": (p.get("comments") or {}).get("count", 0),
@@ -407,6 +424,42 @@ async def vk_sync(db, fetch, token: str, acc, max_posts: int = 300) -> dict:
         offset += 100
         if len(posts) < 100 or offset >= resp.get("count", 0):
             break
+    # Видео может быть загружено в сообщество без записи на стене.
+    note = ""
+    known = {it.get("video_ext") for it in items}
+    if max_posts:
+        known.update([row[0] async for row in await db.execute(
+            "SELECT video_ext FROM content WHERE account IS ? AND ext_id LIKE 'vk:%' AND video_ext IS NOT NULL",
+            (acc["id"],))])
+    offset = 0
+    try:
+        while max_posts is None or offset < max_posts:
+            page = await fetch(VK + "video.get", dict(base, owner_id=owner_id, count=100, offset=offset))
+            _vk_err(page)
+            result = page.get("response") or {}
+            batch = result.get("items") or []
+            for v in batch:
+                if v.get("owner_id") != owner_id or not v.get("id"):
+                    continue
+                key = f"{owner_id}_{v['id']}"
+                ext = "vkv:" + key
+                if ext in known:
+                    continue
+                known.add(ext)
+                caption = v.get("description") or ""
+                clip = v.get("type") == "short_video"
+                items.append({"platform":"VK", "ext_id":ext, "video_ext":ext, "pid":key,
+                              "kind":"Клип" if clip else "Видео", "clip":clip,
+                              "cover":(v.get("image") or [{}])[-1].get("url"),
+                              "url":"https://vk.com/video" + key, "title":v.get("title") or "Видео",
+                              "codes":codes_in(caption), "text":caption, "views":v.get("views"),
+                              "likes":(v.get("likes") or {}).get("count"), "comments":v.get("comments"),
+                              "published_at":v.get("date")})
+            offset += len(batch)
+            if not batch or offset >= result.get("count", 0):
+                break
+    except (SyncError, OSError, TimeoutError):
+        note = "Доступна только стена. Проверь право video и повтори вход через VK ID."
     assign_codes(items, lambda it: (("vkc_" if it["clip"] else "vk_") if it["kind"] != "Пост" else "vkp_") + str(it["pid"]),
                  await keyword_map(db))
     n = await upsert_items(db, items, "vk", acc["id"])
@@ -421,7 +474,7 @@ async def vk_sync(db, fetch, token: str, acc, max_posts: int = 300) -> dict:
         except Exception:
             pass
     acc["ext"], acc["name"] = str(owner_id), title
-    return {"ok": True, "title": title, "videos": n,
+    return {"ok": True, "title": title, "videos": n, "note": note,
             "linked": sum(1 for it in items if not it["code"].endswith("_" + str(it["pid"])))}
 
 
@@ -446,7 +499,7 @@ TT_AUTH = "https://www.tiktok.com/v2/auth/authorize/"
 TT_TOKEN = "https://open.tiktokapis.com/v2/oauth/token/"
 TT_API = "https://open.tiktokapis.com/v2/"
 TT_SCOPES = "user.info.basic,video.list"
-TT_FIELDS = "id,title,video_description,create_time,share_url,duration,view_count,like_count,comment_count,share_count"
+TT_FIELDS = "id,cover_image_url,title,video_description,create_time,share_url,duration,view_count,like_count,comment_count,share_count"
 
 
 def _tt_err(r):
@@ -492,7 +545,7 @@ def _tt_tokens(r: dict) -> dict:
     return d
 
 
-async def tiktok_sync(db, http, acc: dict, max_videos: int = 300) -> dict:
+async def tiktok_sync(db, http, acc: dict, max_videos: int | None = None) -> dict:
     s = await dbm.get_settings(db)
     d = acc["data"]
     if int(d.get("expires") or 0) < dbm.now() + 2 * H:          # токен живёт сутки — продлеваем сами
@@ -504,8 +557,8 @@ async def tiktok_sync(db, http, acc: dict, max_videos: int = 300) -> dict:
         _tt_err(r)
         d.update(_tt_tokens(r))
         await save_account(db, acc)
-    items, cursor = [], None
-    while len(items) < max_videos:
+    items, cursor, pages = [], None, set()
+    while (max_videos is None or len(items) < max_videos):
         body = {"max_count": 20}
         if cursor:
             body["cursor"] = cursor
@@ -515,7 +568,7 @@ async def tiktok_sync(db, http, acc: dict, max_videos: int = 300) -> dict:
         page = r.get("data") or {}
         for v in page.get("videos", []):
             text = (v.get("title") or "") + " " + (v.get("video_description") or "")
-            items.append({"ext_id": "tt:" + str(v["id"]), "vid": str(v["id"]), "platform": "TikTok", "kind": "Шортс",
+            items.append({"ext_id": "tt:" + str(v["id"]), "vid": str(v["id"]), "platform": "TikTok", "kind": "Шортс", "cover": v.get("cover_image_url"),
                           "title": (v.get("title") or v.get("video_description") or "Видео TikTok").split("\n")[0][:120],
                           "codes": codes_in(text), "text": text, "url": v.get("share_url") or "",
                           "views": int(v.get("view_count") or 0), "likes": int(v.get("like_count") or 0),
@@ -523,6 +576,9 @@ async def tiktok_sync(db, http, acc: dict, max_videos: int = 300) -> dict:
         if not page.get("has_more") or not page.get("cursor"):
             break
         cursor = page["cursor"]
+        if cursor in pages:
+            raise SyncError("TikTok повторил страницу")
+        pages.add(cursor)
     assign_codes(items, lambda it: "tt_" + it["vid"], await keyword_map(db))
     n = await upsert_items(db, items, "tiktok", acc["id"])
     out = {"ok": True, "title": acc.get("name") or "TikTok", "videos": n,
@@ -600,7 +656,7 @@ def _ig_tokens(r: dict) -> dict:
     return {"token": r["access_token"], "expires": dbm.now() + int(r.get("expires_in") or 60 * 86400), "token_at": dbm.now()}
 
 
-async def instagram_sync(db, http, acc: dict, max_media: int = 300) -> dict:
+async def instagram_sync(db, http, acc: dict, max_media: int | None = None) -> dict:
     d = acc["data"]
     tok = d["token"]
     # токен живёт 60 дней — продлеваем за 10 дней до конца (Instagram разрешает продлевать токен старше суток)
@@ -611,10 +667,13 @@ async def instagram_sync(db, http, acc: dict, max_media: int = 300) -> dict:
         await save_account(db, acc)
         tok = d["token"]
     url = IG_GRAPH + ig_v() + "/me/media"
-    params = {"fields": "id,caption,media_type,media_product_type,permalink,timestamp,like_count,comments_count",
+    params = {"fields": "id,caption,media_type,thumbnail_url,media_product_type,permalink,timestamp,like_count,comments_count",
               "limit": 50, "access_token": tok}
-    media = []
-    while url and len(media) < max_media:
+    media, pages = [], set()
+    while url and (max_media is None or len(media) < max_media):
+        if url in pages:
+            raise SyncError("Instagram повторил страницу")
+        pages.add(url)
         r = await http("GET", url, params=params)
         _ig_err(r)
         media += r.get("data", [])
@@ -628,7 +687,7 @@ async def instagram_sync(db, http, acc: dict, max_media: int = 300) -> dict:
             continue
         ext = "ig:" + str(m["id"])
         views = old_views.get(ext, 0) or 0
-        if i < IG_INSIGHTS_LAST:
+        if i < (3 if max_media == 50 else IG_INSIGHTS_LAST):
             ins = await http("GET", IG_GRAPH + ig_v() + f"/{m['id']}/insights", params={"metric": "views", "access_token": tok})
             if isinstance(ins, dict) and not ins.get("error"):
                 for row in ins.get("data", []):
@@ -637,7 +696,7 @@ async def instagram_sync(db, http, acc: dict, max_media: int = 300) -> dict:
                         views = int((row.get("total_value") or {}).get("value") or vals[0].get("value") or views)
         cap = m.get("caption") or ""
         reel = m.get("media_product_type") == "REELS"
-        items.append({"ext_id": ext, "vid": str(m["id"]), "platform": "Instagram", "kind": "Reels" if reel else "Пост",
+        items.append({"ext_id": ext, "vid": str(m["id"]), "platform": "Instagram", "cover": m.get("thumbnail_url"), "kind": "Reels" if reel else ("Видео" if m.get("media_type") == "VIDEO" else "Пост"),
                       "title": (cap or ("Reels" if reel else "Пост")).split("\n")[0][:120], "codes": codes_in(cap), "text": cap,
                       "url": m.get("permalink") or "", "views": views, "likes": int(m.get("like_count") or 0),
                       "comments": int(m.get("comments_count") or 0), "published_at": _iso_ts((m.get("timestamp") or "").replace("+0000", "+00:00"))})
@@ -1160,22 +1219,20 @@ def http_client(proxy: str | None = None):
 
 
 async def _run(db, acc: dict, coro):
-    from . import networks, atproto
+    from . import networks, atproto, posting
     try:
         res = await coro
         res["at"] = dbm.now()
-    except (SyncError, networks.NetError, atproto.BskyError) as e:
-        res = {"ok": False, "error": str(e), "at": dbm.now()}
-    except Exception as e:
-        from . import posting
-        if not isinstance(e, posting.PostError):
-            raise
+    except (SyncError, networks.NetError, atproto.BskyError, posting.PostError) as e:
         res = {"ok": False, "error": str(e), "at": dbm.now()}
     except Exception as e:
         log.exception("Синхронизация %s #%s", acc.get("kind"), acc.get("id"))
         res = {"ok": False, "error": f"Не удалось связаться ({type(e).__name__}) — проверю ещё раз через 3 часа. "
                                      f"Если повторяется — сайт недоступен с хостинга, поможет прокси", "at": dbm.now()}
     if acc.get("id"):
+        if res.get("ok") and acc["kind"] in ("yt","tt","ig","vk"):
+            res["videos"] = (await (await db.execute(
+                "SELECT COUNT(*) FROM content WHERE account=? AND synced IS NOT NULL", [acc["id"]])).fetchone())[0]
         await db.execute("UPDATE accounts SET status=? WHERE id=?", (json.dumps(res, ensure_ascii=False), acc["id"]))
         if res.get("ok"):
             await save_account(db, acc)          # синхронизация узнала имя и id канала
@@ -1184,7 +1241,7 @@ async def _run(db, acc: dict, coro):
     return res
 
 
-async def sync_account(db, http, acc: dict, s: dict | None = None) -> dict:
+async def sync_account(db, http, acc: dict, s: dict | None = None, *, recent=False) -> dict:
     s = s or await dbm.get_settings(db)
 
     async def fetch(url, params):
@@ -1207,33 +1264,37 @@ async def sync_account(db, http, acc: dict, s: dict | None = None) -> dict:
 
             async def _yt_token_first():
                 try:
-                    return await youtube_sync(db, gfetch, "", acc)
+                    return await youtube_sync(db, gfetch, "", acc, 50 if recent else None)
                 except Exception as e1:
                     if not key:
                         raise
                     try:
-                        return await youtube_sync(db, fetch, key, acc)      # вход не сработал — пробуем ключ
+                        return await youtube_sync(db, fetch, key, acc, 50 if recent else None)      # вход не сработал — пробуем ключ
                     except Exception as e2:
                         why = str(e1).replace("для этого ключа", "в проекте, где создан вход Google (Client ID)")
                         raise SyncError(f"Через вход Google: {why}. Через ключ: {e2}")
             coro = _yt_token_first()
         else:
-            coro = youtube_sync(db, fetch, key, acc) if key else _fail("Нет ключа YouTube API — вставь его один раз выше "
+            coro = youtube_sync(db, fetch, key, acc, 50 if recent else None) if key else _fail("Нет ключа YouTube API — вставь его один раз выше "
                                                                        "или нажми «Разрешить публикацию» (вход через Google)")
     elif k == "vk":
-        if s.get("vk_token"):
-            coro = vk_sync(db, fetch, s["vk_token"], acc)
-        elif acc["data"].get("vk_access"):
-            async def _vk_user():
-                from . import posting
-                return await vk_sync(db, fetch, await posting.vk_token(db, acc, s, proxy_url(s)), acc)
-            coro = _vk_user()
-        else:
-            coro = _fail("Нет сервисного ключа VK — вставь его выше или нажми «Разрешить публикацию» (вход через VK ID)")
+        async def _vk_user():
+            from . import posting
+            if acc["data"].get("vk_access"):
+                try:
+                    token = await posting.vk_token(db, acc, s, proxy_url(s))
+                    return await vk_sync(db, fetch, token, acc, 100 if recent else None)
+                except (posting.PostError, SyncError):
+                    if not s.get("vk_token"):
+                        raise
+            if not s.get("vk_token"):
+                raise SyncError("Войди через VK ID или вставь сервисный ключ VK")
+            return await vk_sync(db, fetch, s["vk_token"], acc, 100 if recent else None)
+        coro = _vk_user()
     elif k == "tt":
-        coro = tiktok_sync(db, http, acc)
+        coro = tiktok_sync(db, http, acc, 20 if recent else None)
     elif k == "ig":
-        coro = instagram_sync(db, http, acc)
+        coro = instagram_sync(db, http, acc, 50 if recent else None)
     elif k == "tg":
         coro = tg_sync(db, acc, proxy=proxy_url(s))
     elif k in ("bs", "pn", "dc", "fa", "e6", "ss"):
@@ -1263,18 +1324,24 @@ async def _fail(msg: str):
 
 async def sync_all(db, http=None, force: bool = False, only=None) -> dict:
     """Синхронизировать все аккаунты (или only='yt'/'vk'/… — одну соцсеть, only=<id> — один аккаунт).
-    Без force — не чаще раза в 3 часа."""
+    Новые публикации проверяем отдельно от полного обхода архива."""
     s = await dbm.get_settings(db)
-    if not force and dbm.now() - int(s.get("social_sync_at") or 0) < SYNC_EVERY:
+    now = dbm.now()
+    recent = not force and now - int(s.get("social_sync_at") or 0) < SYNC_EVERY
+    if recent and now - int(s.get("social_recent_at") or 0) < RECENT_EVERY:
         return {}
     if not only:
-        await dbm.set_setting(db, "social_sync_at", dbm.now())
+        await dbm.set_setting(db, "social_recent_at", now)
+        if not recent:
+            await dbm.set_setting(db, "social_sync_at", now)
     http = http or http_client(proxy_url(s))
     out = {}
     for acc in await accounts(db):
         if only and only not in (acc["kind"], acc["id"], str(acc["id"])):
             continue
-        out[acc["id"]] = await sync_account(db, http, acc, s)
+        if recent and acc["kind"] not in ("yt", "tt", "ig", "vk"):
+            continue
+        out[acc["id"]] = await sync_account(db, http, acc, s, recent=recent)
     return out
 
 
@@ -1293,6 +1360,9 @@ async def status(db) -> dict:
                    "can_publish": can_publish(a),
                    "status": a["status"], "expires": int(d.get("expires") or 0), "publish": d.get("publish", True) is not False,
                    "connected": bool(d.get("access") or d.get("token") or d.get("webhook") or d.get("api_key") or a["ref"])}
+            if kind == "vk":
+                row["permissions"] = sorted(set(re.findall(r"[a-z_]+", str(d.get("vk_scope", "")))) &
+                                            {"wall", "photos", "video", "docs", "groups"})
             if kind == "pn":
                 row.update(boards=d.get("boards") or [], board_id=d.get("board_id") or "")
             if kind == "dc":

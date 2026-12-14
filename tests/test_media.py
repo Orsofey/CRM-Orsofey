@@ -1,0 +1,132 @@
+import json
+import unittest
+from unittest.mock import AsyncMock, patch
+
+from bot import analytics, db, net, posting, publish, social
+
+
+class MediaTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.conn = await db.connect(":memory:")
+        self.addAsyncCleanup(self.conn.close)
+
+    async def test_archive_and_funnel(self):
+        async def fetch(url, params):
+            if url.endswith("channels"):
+                return {"items": [{"contentDetails": {"relatedPlaylists": {"uploads": "list"}}}]}
+            if url.endswith("playlistItems"):
+                i = int(params.get("pageToken", 0))
+                return {"items": [{"contentDetails": {"videoId": str(n)}} for n in range(i, i+50)],
+                        "nextPageToken": str(i+50) if i < 500 else None}
+            return {"items": [{"id": n, "snippet": {"title": n, "thumbnails": {"medium": {"url": "https://img"}}}}
+                              for n in params["id"].split(",")]}
+        c = self.conn
+        self.assertEqual((await social.youtube_sync(c, fetch, "key", "@sample"))["videos"], 550)
+        await social.youtube_sync(c, fetch, "key", "@sample", 50)
+        await c.execute("INSERT INTO users(id,first_name,source,created_at,gift_at,paid_at) VALUES(1,'Anna','yt_504',1,2,3)")
+        videos = await analytics.video_list(c)
+        self.assertEqual(len(videos), 550)
+        self.assertEqual(sum(v["people"] for v in videos), 1)
+        v = await analytics.video_detail(c, "yt_504")
+        self.assertEqual(v["cover"], "https://img")
+        self.assertEqual([s["count"] for s in v["steps"]], [1,0,1,0,0,0,1])
+        self.assertEqual(v["leads"][0]["times"][2], 2)
+
+    async def test_tiktok_archive(self):
+        async def http(*args, **kw):
+            i = kw["json"].get("cursor", 0)
+            return {"data": {"videos": [{"id": str(n), "cover_image_url": "https://img"} for n in range(i,i+20)],
+                             "has_more": i < 300, "cursor": i+20}, "error": {"code":"ok"}}
+        acc = {"id": 1, "name":"test", "data":{"access":"fake", "expires":db.now()+86400}}
+        self.assertEqual((await social.tiktok_sync(self.conn,http,acc))["videos"],320)
+
+    async def test_vk_wall(self):
+        acc = {"ext":"-25","data":{"vk_access":"fake"}}
+        t = {"ptype":"video","flist":[{}],"cap":{"text":"test"}}
+        st = {}
+        with patch.object(posting,"_vk",side_effect=[{"owner_id":-25,"upload_url":"test"},{"post_id":8}]) as vk, \
+             patch.object(posting,"_vk_upload",return_value={"video_id":17}) as upload:
+            self.assertTrue((await posting.vk_publish(self.conn,acc,t,st,{}))["wait"])
+            result = await posting.vk_publish(self.conn,acc,t,st,{})
+            self.assertEqual(result["ext"],"vk:-25_8")
+            self.assertEqual(vk.await_args.kwargs["attachments"],"video-25_17")
+            self.assertEqual(vk.await_args.kwargs["from_group"],1)
+            upload.assert_awaited_once()
+
+    async def test_partial_retry(self):
+        c = self.conn
+        state = {"accs":{"1":{"url":"ok","ext":"vk:1"},"2":{"video":"2_1","error":"busy","guid":"abc"}}}
+        await c.execute("INSERT INTO post_targets(id,platform,mode,status,state) VALUES(1,'vk','auto','error',?)",
+                        [json.dumps(state)])
+        await publish.retry(c,1)
+        row = await (await c.execute("SELECT status,state FROM post_targets")).fetchone()
+        self.assertEqual(row[0],"queued")
+        self.assertEqual(json.loads(row[1])["accs"]["2"],{"video":"2_1","guid":"abc"})
+        self.assertEqual(json.loads(row[1])["accs"]["1"]["url"],"ok")
+
+    async def test_tiktok_inbox(self):
+        resp = net.Resp(200,body='{"error":{"code":"ok"},"data":{"status":"SEND_TO_USER_INBOX"}}')
+        with patch.object(posting,"tt_token",return_value="fake"), patch.object(net,"request",return_value=resp):
+            out = await posting.tt_publish(self.conn,{"name":"test","data":{}},{"cap":{}},{"publish_id":"p"},{})
+            self.assertTrue(out["draft"])
+
+    async def test_youtube_upload(self):
+        t = {"cap":{"title":"title"},"ptype":"video","flist":[{"size":3,"path":"example.mp4"}]}
+        with patch.object(posting,"google_token",return_value="fake"), patch.object(posting,"_chunk",return_value=b"abc"), \
+             patch.object(net,"request",side_effect=[net.Resp(200,{"location":"upload"}),net.Resp(201,body='{"id":"abc"}')]):
+            out = await posting.yt_publish(self.conn,{},t,{},{})
+            self.assertEqual(out["ext"],"yt:abc")
+
+    async def test_x_text(self):
+        with patch.object(posting,"x_token",return_value="fake"), \
+             patch.object(net,"request",return_value=net.Resp(201,body='{"data":{"id":"123"}}')):
+            out = await posting.x_publish(self.conn,{},{"cap":{"text":"test"},"ptype":"text"},{},{})
+            self.assertEqual(out["ext"],"x:123")
+
+    async def test_vk_library_and_wall(self):
+        def video(i):
+            return {"id":i,"owner_id":-25,"title":"movie","views":41}
+        async def fetch(url, params):
+            if url.endswith("wall.get"):
+                return {"response":{"items":[{"id":7,"attachments":[{"type":"video","video":video(1)}]}]}}
+            if url.endswith("video.get"):
+                return {"response":{"items":[video(1),video(2)],"count":2}}
+            return {"response":[]}
+        for limit in (None,100):
+            await social.vk_sync(self.conn,fetch,"fake","club25",limit)
+        videos = await analytics.video_list(self.conn)
+        self.assertEqual({v["ext_id"] for v in videos},{"vk:-25_7","vkv:-25_2"})
+        self.assertEqual(len(videos),2)
+
+    async def test_instagram_reel(self):
+        c = self.conn
+        await c.execute("INSERT INTO post_targets(id,status) VALUES(1,'queued')")
+        t = {"id":1,"state":None,"status":"queued","caption":"{}","flist":[{}],"ptype":"video","code":"ig_p1"}
+        http = AsyncMock(side_effect=[{"id":"container"},{"status_code":"FINISHED"},{"id":"17"},{"permalink":"url"}])
+        with patch.object(social,"main_account",return_value={"data":{"token":"fake","user_id":"a"}}), \
+             patch.object(publish,"file_url",return_value="https://example.test/test.mp4"):
+            await publish._publish_ig(c,http,t)
+            t.update(await (await c.execute("SELECT state,status FROM post_targets")).fetchone())
+            await publish._publish_ig(c,http,t)
+        self.assertEqual(tuple(await (await c.execute("SELECT status,ext_id FROM post_targets")).fetchone()),("done","ig:17"))
+
+    async def test_telegram(self):
+        from types import SimpleNamespace
+        c = self.conn
+        await c.execute("INSERT INTO post_targets(id,status) VALUES(1,'queued')")
+        bot = AsyncMock()
+        bot.send_message.return_value = SimpleNamespace(chat=SimpleNamespace(id=-10022,username="example"),message_id=7)
+        with patch.object(publish,"channel_for_posts",return_value="@example"):
+            await publish._publish_tg(c,bot,{"id":1,"caption":"{}","flist":[],"ptype":"text","code":"tg_p1"})
+        self.assertEqual(tuple(await (await c.execute("SELECT status,url FROM post_targets")).fetchone()),
+                         ("done","https://t.me/example/7"))
+
+    async def test_recent_schedule(self):
+        c = self.conn
+        accs = [{"id":i,"kind":k} for i,k in enumerate(["yt","tt","ig","vk","x"],1)]
+        with patch.object(social,"accounts",return_value=accs), patch.object(social,"sync_account",return_value={}) as run:
+            await db.set_setting(c,"social_sync_at",db.now())
+            self.assertEqual(len(await social.sync_all(c,http=AsyncMock())),4)
+            self.assertTrue(run.await_args.kwargs["recent"])
+            self.assertEqual(await social.sync_all(c,http=AsyncMock()),{})
+            self.assertEqual(len(await social.sync_all(c,http=AsyncMock(),force=True)),5)

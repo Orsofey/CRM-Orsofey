@@ -72,7 +72,7 @@ USER_COLUMNS = {
 }
 
 # Колонки контента для автоподгрузки из соцсетей
-CONTENT_COLUMNS = {"ext_id": "TEXT", "likes": "INTEGER DEFAULT 0", "comments": "INTEGER DEFAULT 0", "synced": "TEXT"}
+CONTENT_COLUMNS = {"video_ext": "TEXT", "cover": "TEXT", "ext_id": "TEXT", "likes": "INTEGER DEFAULT 0", "comments": "INTEGER DEFAULT 0", "synced": "TEXT"}
 
 # ---------- Этапы воронки (по порядку) ----------
 STAGES = [
@@ -218,8 +218,8 @@ async def migrate(db):
     # Скрытые аккаунты соцсетей: их ролики, подписчики и люди с их роликов не попадают в воронку и аналитику
     for v in ("content_v", "channel_stats_v", "users_v"):
         await db.execute(f"DROP VIEW IF EXISTS {v}")
-    await db.execute("CREATE VIEW IF NOT EXISTS content_v AS SELECT * FROM content WHERE {VISIBLE_SQL}")
-    await db.execute("CREATE VIEW IF NOT EXISTS channel_stats_v AS SELECT * FROM channel_stats WHERE {VISIBLE_SQL}")
+    await db.execute(f"CREATE VIEW IF NOT EXISTS content_v AS SELECT * FROM content WHERE {VISIBLE_SQL}")
+    await db.execute(f"CREATE VIEW IF NOT EXISTS channel_stats_v AS SELECT * FROM channel_stats WHERE {VISIBLE_SQL}")
     await db.execute("CREATE VIEW IF NOT EXISTS users_v AS SELECT * FROM users WHERE source IS NULL OR source NOT IN "
                      f"(SELECT code FROM content WHERE NOT ({VISIBLE_SQL}))")
     # старым записям — платформу по метке и «первый источник»

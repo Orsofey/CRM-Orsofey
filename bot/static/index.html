@@ -632,6 +632,18 @@ nav.glide .tab.on{background:transparent; box-shadow:none}
   .sheet, .sheet.open, .toast, .toast.show{transition:visibility 0s, opacity .01s}
   .seg .seg-ind, .nav-ind{transition:none}
 }
+.still,.still *,.still *::before,.still *::after{animation:none!important;transition:none!important;scroll-behavior:auto!important;backdrop-filter:none!important;-webkit-backdrop-filter:none!important}
+.still .cursor-glow,.still .bgfx{display:none!important}
+#vlist{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(255px,100%),1fr));gap:16px;margin:12px 0}
+.film{color:inherit;font:inherit;text-align:left;cursor:pointer;overflow:hidden;border-radius:18px;background:var(--surface);border:1px solid #8899aa38;padding:0}#vlist .film{content-visibility:auto;contain-intrinsic-size:auto 280px}
+.film:hover,.film:focus-visible{border-color:var(--acc)}
+.poster{aspect-ratio:16/9;position:relative;display:grid;place-items:center;overflow:hidden;background:linear-gradient(130deg,#1f3149,#685492)}
+.poster img{position:absolute;width:100%;height:100%;object-fit:cover;inset:0}
+.poster>span:not(.pic){position:absolute;bottom:10px;left:10px;background:#101827d9;border-radius:10px;padding:5px 9px;color:white;font-size:12px}
+.filmtext{padding:13px;display:grid;gap:9px;font-size:13px}
+.filmtext b{font-size:15px;line-height:1.35;height:2.7em;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
+.steps{display:grid;gap:7px;margin:12px 0;font-size:13px}
+.steps div{display:flex;justify-content:space-between;padding:7px 10px;border-radius:8px;background:linear-gradient(to right,#37b99930 var(--pct),#8899aa10 var(--pct))}
 </style>
 </head>
 <body>
@@ -664,11 +676,13 @@ const ICON = {
 };
 // Detect low-power devices and apply .low-power class
 (function(){
-  const html = document.documentElement;
-  const et = navigator.connection?.effectiveType;
-  const dm = navigator.deviceMemory;
-  const isLowPower = et && (et === '2g' || et === 'slow-2g' || et === '3g') || !!(dm && dm <= 2);
-  if (isLowPower) html.classList.add('low-power');
+  try {
+    const html = document.documentElement;
+    const et = navigator.connection?.effectiveType;
+    const dm = navigator.deviceMemory;
+    const isLowPower = et && (et === '2g' || et === 'slow-2g' || et === '3g') || !!(dm && dm <= 2);
+    if (isLowPower) html.classList.add('low-power');
+  } catch (e) {}
 })();
 const ALL_TABS = [["funnel","Воронка",ICON.funnel],["analytics","Аналитика",ICON.chart],["publish","Публикация",ICON.send],["people","Люди",ICON.people],["settings","Настройки",ICON.gear]];
 const ALL_SUBS = {funnel:[["funnel","Воронка"],["gifts","Подарки по ссылке"]], analytics:[["overview","Обзор"],["videos","Ролики"],["labels","Метки"]], people:[["people","Люди"],["deals","Сделки"]]};
@@ -744,10 +758,11 @@ function go(tab, opts){
   if (ALIAS[tab]){ S.sub = S.sub || {}; S.sub[ALIAS[tab][0]] = ALIAS[tab][1]; tab = ALIAS[tab][0]; }
   S.tab = tab; try{ localStorage.setItem("crm_tab", tab); }catch(e){}
   if (opts) Object.assign(S.people, opts);
+  if(tab==="people" && opts?.source) S.sub.people="people";
   document.querySelectorAll("[data-tab]").forEach(b => b.classList.toggle("on", b.dataset.tab===tab));
   glideNav();
   vtOut("view");
-  render(); window.scrollTo({top:0, behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth"});
+  render(); window.scrollTo({top:0, behavior: REDUCED.matches ? "auto" : "smooth"});
 }
 function setTitle(t, sub=""){ $("#title").textContent = t; $("#subtitle").textContent = sub; }
 async function render(){
@@ -784,14 +799,23 @@ async function render(){
 }
 
 /* ---------- плавные переходы ---------- */
-const REDUCED = matchMedia("(prefers-reduced-motion: reduce)");
+const systemMotion = matchMedia("(prefers-reduced-motion: reduce)");
+let noMotion = false;
+try { noMotion = localStorage.getItem("crm_no_motion")==="1"; } catch {}
+const REDUCED = {get matches(){ return noMotion || systemMotion.matches || document.documentElement.classList.contains("low-power"); }};
+function applyMotion(){
+  document.documentElement.classList.toggle("still",REDUCED.matches);
+  if(REDUCED.matches) document.querySelectorAll("video[autoplay]").forEach(video=>video.pause());
+}
+applyMotion();
+systemMotion.addEventListener?.("change",applyMotion);
 const VT_STRONG = new Set();
 function vtOut(id){
   const el = document.getElementById(id); if (!el) return;
   VT_STRONG.add(id); el.classList.remove("vt-in","vt-soft"); el.classList.add("vt-out");
 }
 function animateIn(host, strong){
-  host.classList.remove("vt-out","vt-in","vt-soft"); void host.offsetWidth;
+  host.classList.remove("vt-out","vt-in","vt-soft"); if(!REDUCED.matches) void host.offsetWidth;
   if (!REDUCED.matches){
     if (strong){ [...host.children].forEach((c,i)=>c.style.setProperty("--i", Math.min(i,10))); host.classList.add("vt-in"); }
     else host.classList.add("vt-soft");
@@ -1072,6 +1096,7 @@ $("#sheetbg").onclick = closeSheet;
     raf = Math.abs(tx-x) + Math.abs(ty-y) > .4 ? requestAnimationFrame(step) : 0;
   };
   addEventListener("pointermove", e => {
+    if (REDUCED.matches) return;
     if (e.pointerType && e.pointerType !== "mouse") return;
     tx = e.clientX; ty = e.clientY; if (x===null){ x=tx; y=ty; }
     root.style.setProperty("--glow-o", "1");
@@ -1319,9 +1344,8 @@ async function viewDeals(v){
 async function viewSettings(v){
   const M = S.meta.ws_main;
   setTitle("Настройки", M ? "Напоминания, сводка, канал, соцсети, доступ" : "Твои соцсети и публикация");
-  const d = await api("/api/settings");
+  const [d,W] = await Promise.all([api("/api/settings"),M?api("/api/workspaces"):{items:[]}]);
   const s = d.settings;
-  const W = M ? await api("/api/workspaces") : {items:[]};
   v.innerHTML = M ? `
   <div class="glass card">
     <h2>Напоминания застрявшим</h2>
@@ -1381,6 +1405,14 @@ async function viewSettings(v){
     <div class="row mt12"><button class="btn ghost small" id="install" style="display:none">Установить</button><button class="btn danger small" id="logout">Выйти</button></div>
   </div>
 `;
+  v.insertAdjacentHTML("afterbegin", `<div class="glass card" style="margin-bottom:14px"><div class="setrow">
+    <div class="main"><b>Отключить анимации</b><div class="s">На этом устройстве. Системное ограничение движения и экономия ресурсов действуют автоматически.</div></div>
+    <label class="toggle"><input id="still" type="checkbox" ${noMotion?"checked":""}><span></span></label></div></div>`);
+  $("#still").onchange=e=>{
+    noMotion=e.target.checked;
+    applyMotion();
+    try {localStorage.setItem("crm_no_motion",noMotion?"1":"0");} catch {toast("Настройка действует до перезагрузки");}
+  };
   v.querySelectorAll("[data-set]").forEach(cb=>cb.onchange=async()=>{ await api("/api/settings",{[cb.dataset.set]:cb.checked}); toast(cb.checked?"Включено":"Выключено"); });
   v.querySelectorAll("[data-enter]").forEach(b=>b.onclick=async()=>{
     const r = await api("/api/workspaces/enter",{tg_id:+b.dataset.enter});
@@ -1415,6 +1447,7 @@ function pic(name, size="", delay){
   return `<span class="pic ${size}" data-si="${p.si||""}" style="--bc:${p.c};--bcs:${p.s||(p.c.startsWith("#")?p.c:"#7a8ca5")}55;--d:${d.toFixed(2)}s" aria-hidden="true"><i></i><b>${p.l}</b></span>`;
 }
 (function loadBrandIcons(){
+  if(REDUCED.matches || navigator.connection?.saveData)return;
   const CDN = ["https://cdn.jsdelivr.net/npm/simple-icons@15/icons/", "https://unpkg.com/simple-icons@15/icons/"];
   const st = document.createElement("style"); document.head.appendChild(st);
   [...new Set(Object.values(PICON).map(p=>p.si).filter(Boolean))].forEach(sl => {
@@ -1550,43 +1583,66 @@ function topList(title, hint, items, val){
 }
 
 /* ---------------- Аналитика: ролики ---------------- */
+let videoTimer, videoVisit=0;
 async function viewVideos(v){
-  setTitle("Ролики", "Просмотры под каждым роликом и как он растёт");
-  S.vplat = S.vplat || "all"; S.vsort = S.vsort || "new";
-  const d = await api(`/api/videos?platform=${encodeURIComponent(S.vplat)}`);
-  const all = d.items;
-  v.innerHTML = `
-  <div class="row" style="margin-bottom:10px"><input class="search" id="vq" placeholder="Поиск по названию">
-    <select class="field" id="vsort" style="width:auto"><option value="new">Сначала новые</option><option value="views">Больше просмотров</option><option value="growth">Быстрее растут</option><option value="people">Больше людей в бота</option><option value="er">Выше вовлечённость</option></select></div>
-  <div class="chips" style="margin-bottom:12px">${["all","YouTube","TikTok","Instagram","VK","X"].map(p=>`<button class="chip ${S.vplat===p?"on":""}" data-vp="${p}">${p==="all"?"Все":p}</button>`).join("")}</div>
-  <div class="glass card"><div class="muted" id="vcount" style="font-size:13px"></div><div class="list" id="vlist"></div><div id="vmore" style="text-align:center"></div></div>`;
-  $("#vsort").value = S.vsort;
-  let shown = 60;
-  const draw = () => {
-    const q = ($("#vq").value||"").toLowerCase();
-    let list = all.filter(x => !q || (x.title||"").toLowerCase().includes(q) || x.code.toLowerCase().includes(q));
-    const key = {new:x=>x.published_at||0, views:x=>x.views, growth:x=>x.gained_7d||0, people:x=>x.people, er:x=>x.er}[S.vsort];
-    list = list.slice().sort((a,b)=>key(b)-key(a));
-    $("#vcount").textContent = `Роликов: ${fmt(list.length)}`;
-    $("#vlist").innerHTML = list.length ? list.slice(0,shown).map(x=>`
-      <div class="item vrow" data-vcode="${esc(x.code)}">
-        ${pic(x.platform)}
-        <div class="main"><div class="t">${esc(x.title||x.code)}</div>
-          <div class="s">${x.published_at?dateStr(x.published_at,false):""} · ${esc(x.kind||"")} · ❤ ${shortNum(x.likes)} · 💬 ${shortNum(x.comments)} · ${x.er}%${x.people?` · <b style="color:var(--good)">${fmt(x.people)} в бота</b>`:""}${x.no_link&&S.meta.ws_main?` · <span style="color:var(--warn)">не связан с ботом</span>`:""}</div></div>
-        <div class="vspark">${spark(x.spark)}</div>
-        <div class="r"><div class="vv">${shortNum(x.views)}</div>${x.fresh?`<span class="pill acc">новый</span>`:""}${x.x_typical?`<span class="pill ${x.x_typical>=1.5?"good":x.x_typical<0.6?"warn":""}">×${x.x_typical}</span>`:""}</div>
-      </div>`).join("") : `<div class="empty">Роликов пока нет. Подключи YouTube, TikTok, Instagram или VK в «Настройках» — они появятся здесь сами.</div>`;
-    $("#vlist").querySelectorAll("[data-vcode]").forEach(el=>el.onclick=()=>openVideo(el.dataset.vcode));
-    $("#vmore").innerHTML = list.length>shown?`<button class="btn ghost small mt8" id="vm">Показать ещё</button>`:"";
-    if ($("#vm")) $("#vm").onclick=()=>{ shown+=60; draw(); };
-  };
-  $("#vq").oninput = draw; $("#vsort").onchange = e=>{ S.vsort=e.target.value; draw(); };
-  v.querySelectorAll("[data-vp]").forEach(b=>b.onclick=()=>{ S.vplat=b.dataset.vp; viewVideos(v); });
+  const visit=++videoVisit;
+  clearTimeout(videoTimer);
+  setTitle("Ролики", "Публикации, охват и переходы в бота");
+  S.vplat ||= "all"; S.vsort ||= "new";
+  let all=(await api("/api/videos")).items;
+  if(visit!==videoVisit || S.tab!=="analytics" || S.sub.analytics!=="videos" || !v.isConnected)return;
+  v.innerHTML=`<div class="row wrap"><input class="search" id="vq" placeholder="Название или метка">
+    <select aria-label="Сортировка" class="field" id="vsort" style="width:auto"><option value="new">Сначала новые</option><option value="views">Больше просмотров</option><option value="growth">Рост за неделю</option><option value="people">Больше людей в бота</option><option value="er">Выше вовлечённость</option></select></div>
+    <div class="chips mt12" id="vfilters"></div><div class="muted" id="vcount"></div>
+    <div id="vlist"></div><div id="vmore" style="text-align:center"></div>`;
+  const grid=$("#vlist"), search=$("#vq"), filters=$("#vfilters");
+  let shown=24, debounce;
+  $("#vsort").value=S.vsort;
+  function draw(){
+    if(!grid.isConnected)return;
+    const platforms=["all",...new Set(all.map(x=>x.platform))];
+    if(!platforms.includes(S.vplat)) S.vplat="all";
+    filters.innerHTML=platforms.map(p=>`<button class="chip ${p===S.vplat?"on":""}" data-vp="${esc(p)}">${p==="all"?"Все":esc(p)}</button>`).join("");
+    const q=search.value.trim().toLowerCase();
+    const list=all.filter(x=>(S.vplat==="all"||S.vplat===x.platform)&&(!q||(x.title+" "+x.code).toLowerCase().includes(q)));
+    const key={views:"views",people:"people",growth:"gained_7d",er:"er"}[S.vsort];
+    if(key)list.sort((a,b)=>(b[key]??-1)-(a[key]??-1));
+    $("#vcount").textContent=`Публикаций · ${fmt(list.length)}`;
+    grid.innerHTML=list.slice(0,shown).map(x=>`<button class="film" data-vcode="${esc(x.code)}">
+      <div class="poster">${pic(x.platform)}${x.cover?.startsWith("https://")?`<img alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" src="${esc(x.cover)}">`:""}
+      <span>${esc(x.platform)} · ${esc(x.kind||"Пост")}</span></div>
+      <div class="filmtext"><div class="muted">${dateStr(x.published_at,false)} ${x.fresh?"· Новое":""}</div>
+      <b>${esc(x.title||x.code)}</b>
+      <div class="row wrap">${shortNum(x.views)} просм. · ♥ ${shortNum(x.likes)} · ${fmt(x.comments)} комм. ${spark(x.spark)}</div>
+      ${S.meta.ws_main?`<div><span class="pill ${x.people?"good":""}">${fmt(x.people)} в бота</span> · ${fmt(x.paid)} оплатили</div>`:""}</div></button>`).join("")||`<div class="empty">${all.length?"Ничего не найдено":"Подключи соцсети в настройках"}</div>`;
+    $("#vmore").innerHTML=list.length>shown?'<button class="btn ghost">Показать ещё</button>':"";
+  }
+  grid.addEventListener("error",e=>{if(e.target.tagName==="IMG")e.target.remove()},true);
+  grid.onclick=e=>{const b=e.target.closest("[data-vcode]");if(b)openVideo(b.dataset.vcode)};
+  filters.onclick=e=>{const b=e.target.closest("[data-vp]");if(b){S.vplat=b.dataset.vp;shown=24;draw()}};
+  $("#vmore").onclick=()=>{shown+=24;draw()};
+  search.oninput=()=>{clearTimeout(debounce);shown=24;debounce=setTimeout(draw,140)};
+  $("#vsort").onchange=e=>{S.vsort=e.target.value;shown=24;draw()};
   draw();
+  async function refresh(){
+    if(!grid.isConnected||visit!==videoVisit)return;
+    try{
+      if(!document.hidden){
+        const latest=(await api("/api/videos")).items;
+        if(latest.length!==all.length||latest.some((x,i)=>{
+          const old=all[i];
+          return x.code!==old.code||x.views!==old.views||x.likes!==old.likes||x.comments!==old.comments||
+            x.people!==old.people||x.paid!==old.paid||x.title!==old.title||x.cover!==old.cover;
+        })){all=latest;draw()}
+      }
+    }catch{}
+    if(grid.isConnected&&visit===videoVisit)videoTimer=setTimeout(refresh,120000);
+  }
+  videoTimer=setTimeout(refresh,120000);
 }
 async function openVideo(code){
   openSheet(`<div class="empty">Загрузка…</div>`);
-  let x; try{ x = await api("/api/video?code="+encodeURIComponent(code)); }catch(e){ return; }
+  let x; try{ x = await api("/api/video?code="+encodeURIComponent(code)); }catch(e){ closeSheet(); toast(e.message); return; }
   const pts = x.history.map(h=>({x:h.at, y:h.views, label:dateStr(h.at)}));
   const lines = [];
   if (x.fresh && x.typical) lines.push(`Ролику меньше 2 дней — он ещё набирает. Обычный ролик в ${esc(x.platform)} в итоге набирает ${shortNum(x.typical)}, сейчас у этого ${fmt(x.views||0)}.`);
@@ -1600,9 +1656,19 @@ async function openVideo(code){
     <div class="row">${pic(x.platform)}<h2 style="font-size:17px;flex:1">${esc(x.title||x.code)}</h2><button class="iconbtn" data-close>${ICON.close}</button></div>
     <div class="row mt8"><span class="pill">${esc(x.platform)} · ${esc(x.kind||"")}</span><span class="code">${esc(x.code)}</span>${x.published_at?`<span class="muted" style="font-size:13px">вышел ${dateStr(x.published_at,false)}${x.age_days!=null?` · ${x.age_days} дн. назад`:""}</span>`:""}</div>
     <div class="nums mt12"><div><b>${shortNum(x.views)}</b><span>просмотры</span></div><div><b>${shortNum(x.likes)}</b><span>лайки</span></div><div><b>${shortNum(x.comments)}</b><span>комменты</span></div><div><b>${fmt(x.people)}</b><span>в бота</span></div></div>
+    ${S.meta.ws_main?`<div class="blk"><div class="lbl">Путь в боте · ${fmt(x.people)}</div>
+      <div class="muted">Источник определяется по метке или кодовому слову. Общая ссылка профиля не указывает конкретный ролик.</div>
+      ${S.meta.bot_username?`<button class="btn small ghost mt8" id="videoLink">Скопировать ссылку для описания</button>`:""}
+      <div class="steps">${x.steps.map(s=>`<div style="--pct:${100*s.count/Math.max(1,x.people)}%">${esc(s.name)}<b>${fmt(s.count)}</b></div>`).join("")}</div>
+      ${x.leads.map(u=>`<button class="film" style="display:block;width:100%;padding:10px;margin-top:6px" data-lead="${u.id}"><b>${esc(u.name||"ID "+u.id)} ${u.username?"@"+esc(u.username):""}</b>
+      <div class="muted mt8" style="font-size:12px">${u.times.map((at,i)=>at?`${esc(x.steps[i].name)} · ${dateStr(at)}`:"").filter(Boolean).join("<br>")}</div></button>`).join("")}
+      ${x.people>25?"Показаны последние 25. Весь список — по кнопке ниже.":""}</div>`:""}
     <div class="blk"><div class="lbl">Как рос</div>${pts.length>=2?areaChart(pts,{h:110,tip:p=>`${p.label}: ${fmt(p.y)} просмотров`}):`<div class="muted" style="font-size:13px">График появится после следующих обновлений (каждые 3 часа).</div>`}</div>
     <div class="blk"><div class="lbl">Простыми словами</div><div class="ins">${lines.map(l=>`<div class="insi info"><span>•</span><div>${l}</div></div>`).join("")}</div></div>
     <div class="row mt12">${x.url?`<a class="btn ghost" href="${esc(x.url)}" target="_blank" rel="noopener">Открыть ролик</a>`:""}<button class="btn ghost" id="vpeople">Люди с ролика</button></div>`);
+  if($("#videoLink"))$("#videoLink").onclick=()=>copy("https://t.me/"+S.meta.bot_username+"?start="+encodeURIComponent(code));
+  $("#sheet").querySelectorAll("[data-lead]").forEach(b=>b.onclick=()=>openPerson(+b.dataset.lead));
+  $("#vpeople").hidden=!S.meta.ws_main;
   $("#vpeople").onclick = () => { closeSheet(); go("people",{status:"",stage:"",platform:"all",q:"",source:code,period:"all"}); };
   bindCharts($("#sheet"));
 }
@@ -1773,7 +1839,7 @@ async function postForm(){
     $("#fprevtabs").querySelectorAll("[data-pv]").forEach(b=>b.onclick=()=>{ F.prevTab=b.dataset.pv; renderPreview(); });
     const cap = (F.captions||{})[F.prevTab] || {text:$("#ftext").value, title:$("#ftitle").value};
     $("#fpreview").innerHTML = pvRender(F.prevTab, {cap, files:F.files, ptype:F.ptype, kind:F.kind, acc:ACC(F.prevTab), title:$("#ftitle").value, bot:S.meta.ws_main, adult:F.adult, tags:$("#ftags").value});
-    $("#fpreview").querySelectorAll("video").forEach(v=>{ v.muted=true; v.play&&v.play().catch(()=>{}); });
+    $("#fpreview").querySelectorAll("video").forEach(v=>{ v.muted=true; !REDUCED.matches && v.play&&v.play().catch(()=>{}); });
   }
   $("#fgo").onclick = async () => {
     $("#fgo").disabled = true; $("#ferr").textContent = "";
@@ -1823,7 +1889,7 @@ function pvText(s, {html=false, more=0}={}){
 function pvClip(s, n){ s = s||""; return s.length > n ? esc(s.slice(0,n)).replace(/\n/g,"<br>") + `… <span class="pv-more">ещё</span>` : pvText(s); }
 function pvMedia(files, cls="", max=10){
   if (!files.length) return "";
-  const one = f => f.isVideo ? `<video src="${f.url}" muted loop playsinline autoplay loading="lazy"></video>` : `<img src="${f.url}" alt="" loading="lazy">`;
+  const one = f => f.isVideo ? `<video src="${f.url}" muted loop playsinline ${REDUCED.matches?"controls preload=metadata":"autoplay"}></video>` : `<img src="${f.url}" alt="" loading="lazy">`;
   if (files.length === 1) return `<div class="pv-media ${cls}">${one(files[0])}</div>`;
   const shown = files.slice(0, max);
   return `<div class="pv-grid n${Math.min(shown.length,4)} ${cls}">${shown.slice(0,4).map((f,i)=>`<div>${one(f)}${i===3&&files.length>4?`<span class="pv-plus">+${files.length-4}</span>`:""}</div>`).join("")}</div>`;
@@ -2012,7 +2078,7 @@ function socialCard(d){
   const so = d.social, M = S.meta.ws_main; S.lastSocial = so;
   return `<div class="glass card section" id="social">
     <h2>Соцсети — автоподгрузка</h2>
-    <p class="hint">Подключи один раз — ролики, шортсы, Reels и посты со статистикой сами появятся в «Аналитике» и будут обновляться каждые 3 часа. На каждую соцсеть можно добавить несколько аккаунтов.${M?" Какой ролик кого привёл, CRM понимает по ссылке на бота в описании (t.me/бот?start=метка) или по кодовому слову из подписи.":" Достаточно вставить ссылку на свой канал — где написано «ключ автора», свой ключ не нужен."}</p>
+    <p class="hint">Подключи один раз — ролики, шортсы, Reels и посты со статистикой сами появятся в «Аналитике» и будут обновляться каждые 3 часа. Новые публикации YouTube, TikTok, Instagram и VK проверяются примерно каждые 10 минут. На каждую соцсеть можно добавить несколько аккаунтов.${M?" Какой ролик кого привёл, CRM понимает по ссылке на бота в описании (t.me/бот?start=метка) или по кодовому слову из подписи.":" Достаточно вставить ссылку на свой канал — где написано «ключ автора», свой ключ не нужен."}</p>
     ${so.total ? `<div class="accbar"><div class="main"><b>Что показывать</b><div class="s">Переключатель у аккаунта прячет его из воронки и аналитики: ролики, подписчиков и людей, пришедших с его роликов. Данные не удаляются — включишь, и всё вернётся.</div></div>
       <div class="row"><button class="btn small ghost" data-acc-all="show" ${so.any_hidden?"":"disabled"}>Показать все</button><button class="btn small ghost" data-acc-all="hide" ${so.all_hidden?"disabled":""}>Скрыть все</button></div></div>` : ""}
     ${socialBlock("yt", so)}
@@ -2074,7 +2140,7 @@ const PUBA = {
        how:`<ol style="margin:6px 0 0 18px;padding:0"><li>Открой <a href="https://console.cloud.google.com/" target="_blank" rel="noopener">console.cloud.google.com</a> → тот же проект, где ключ YouTube (или новый).</li><li>«APIs &amp; Services» → <b>OAuth consent screen</b>: тип <b>External</b>, название любое, почта твоя; ссылки на условия и политику — ${esc(location.origin)}/terms и /privacy. В «Scopes» добавь <b>youtube.upload</b> и <b>youtube.readonly</b>.</li><li>Нажми <b>«Publish app»</b> (перевести в «In production»). Иначе Google сбрасывает вход каждые 7 дней. Проверка Google для своего канала не нужна — при входе будет «Приложение не проверено» → «Дополнительные настройки» → «Перейти».</li><li>«Credentials» → «Create credentials» → <b>OAuth client ID</b> → тип <b>Web application</b> → «Authorized redirect URIs» — адрес ниже.</li><li>Скопируй сюда <b>Client ID</b> и <b>Client secret</b> → «Сохранить» → «Разрешить публикацию». Войди тем Google-аккаунтом, где канал (если канал «бренда» — выбери его в списке).</li></ol><b>Важно:</b> ролики из API-проекта, который не прошёл аудит YouTube, Google делает <b>приватными</b>. CRM это заметит и подскажет: открой ролик в Творческой студии и включи «Открытый доступ». Чтобы ролики сразу были открытыми, подай проект на бесплатный аудит: форма «YouTube API Services — Audit and Quota Extension».`},
   vk: {plat:"vkid", btn:"Разрешить публикацию — войти через VK ID", idLabel:"ID приложения VK ID", idField:"vk_app_id", secField:"vk_app_secret",
        what:"Посты с текстом, фото и GIF CRM публикует на стену сообщества сама. Видео — если VK выдал приложению право «video».",
-       how:`<ol style="margin:6px 0 0 18px;padding:0"><li>Открой <a href="https://id.vk.com/about/business/go" target="_blank" rel="noopener">id.vk.com → кабинет VK ID для бизнеса</a> → «Создать приложение» → платформа <b>Web</b>.</li><li>«Базовый домен» — ${esc(location.host)}, «Доверенный Redirect URL» — адрес ниже.</li><li>В «Доступах» включи <b>стену, фотографии, видео, документы, сообщества</b>. Эти доступы VK открывает после верификации бизнеса — ИП подходит (паспортные данные, проверка занимает время).</li><li>Право <b>«Видео»</b> VK выдаёт отдельно по заявке на devsupport@corp.vk.com. Пока его нет, посты с фото и текстом уходят сами, а видео — через карточку поста.</li><li>Скопируй сюда <b>ID приложения</b> (и «Защищённый ключ», если есть) → «Сохранить» → «Разрешить публикацию». Входи аккаунтом, который админ или редактор сообщества.</li></ol>`},
+       how:`<ol style="margin:6px 0 0 18px;padding:0"><li>Открой <a href="https://id.vk.com/about/business/go" target="_blank" rel="noopener">id.vk.com → кабинет VK ID для бизнеса</a> → «Создать приложение» → платформа <b>Web</b>.</li><li>«Базовый домен» — ${esc(location.host)}, «Доверенный Redirect URL» — адрес ниже.</li><li>В «Доступах» включи <b>стену, фотографии, видео, документы, сообщества</b>. Эти доступы VK открывает после верификации бизнеса — ИП подходит (паспортные данные, проверка занимает время).</li><li>Право <b>«Видео»</b> VK выдаёт отдельно по заявке на devsupport@corp.vk.com. После одобрения заново войди через VK ID, чтобы обновить разрешения.</li><li>Скопируй сюда <b>ID приложения</b> (и «Защищённый ключ», если есть) → «Сохранить» → «Разрешить публикацию». Входи аккаунтом, который админ или редактор сообщества.</li></ol>`},
   x:  {plat:"x", btn:"Разрешить публикацию — войти через X", idLabel:"OAuth 2.0 Client ID", idField:"x_client_id", secField:"x_client_secret",
        what:"Текст, до 4 фото, GIF или видео CRM публикует сама. Публикация через API у X платная — списывается с баланса кредитов в console.x.com.",
        how:`<ol style="margin:6px 0 0 18px;padding:0"><li>Открой <a href="https://console.x.com/" target="_blank" rel="noopener">console.x.com</a> → твоё приложение → <b>User authentication settings</b> → «Set up».</li><li>App permissions — <b>Read and write</b>; Type of App — <b>Web App</b>; Callback URI — адрес ниже; Website URL — ${esc(location.origin)}.</li><li>Сохрани и скопируй сюда <b>OAuth 2.0 Client ID</b> и <b>Client Secret</b> → «Сохранить» → «Разрешить публикацию».</li><li>X заблокирован в России — с хостинга нужен прокси (поле ниже).</li></ol>`},
@@ -2083,6 +2149,7 @@ function pubBlock(k, so){
   const c = PUBA[k], d = so[k], accs = d.accounts||[], ok = accs.some(a=>a.can_publish);
   const ready = (d.client_id||d.app_id||d.app_shared) && (d.secret_set || k==="vk");
   return `<div class="setrow" style="display:block;border-top:0;padding-top:0;margin-top:-6px">
+    ${k==="vk"?accs.filter(a=>a.can_publish).map(a=>`<div class="hint">${esc(a.name)} · VK ID · ${a.permissions?.length?esc(a.permissions.join(", ")):"список прав не получен"}. ${a.permissions?.includes("video")&&a.permissions.includes("wall")?"Доступ к видео и стене указан в токене.":"После одобрения прав войди повторно через VK ID."}</div>`).join(""):""}
     <div class="accbar" style="margin:0"><div class="main"><b>${ok?"✅ CRM публикует в "+PUB[k]+" сама":"Публикация в "+PUB[k]}</b><div class="s">${c.what}</div></div>
       <button class="btn small" data-oa-pub="${k}" ${ready?"":"disabled"}>${ok?"Войти ещё раз / другой аккаунт":c.btn}</button></div>
     ${d.app_shared ? `<div class="s mt8" style="font-size:13px"><span class="pill acc">приложение автора — просто нажми кнопку</span></div>` : `<details class="mt8" ${ready||ok?"":""}><summary class="muted" style="cursor:pointer;font-size:13px">Приложение для публикации ${ready?"✅":"— нужно один раз"}</summary>
@@ -2386,29 +2453,6 @@ window.addEventListener("beforeinstallprompt", e => { e.preventDefault(); window
 if ("serviceWorker" in navigator && location.protocol !== "file:") navigator.serviceWorker.register("/sw.js").catch(()=>{});
 boot();
 
-// --- START LOW POWER AND LAZY LOAD SCRIPT ---
-const detectLowPower = () => {
-    const body = document.body;
-    const concurrency = navigator.hardwareConcurrency || 1;
-    const memory = navigator.deviceMemory || 0.5;
-    const prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-
-    // Условия для "слабого" устройства: низкий поток или низкий объем памяти ИЛИ запрошено снижение motion
-    const isLowPower = (concurrency < 4 && memory < 2) || prefersReducedMotion;
-
-    if (isLowPower) {
-        body.classList.add('low-power');
-        console.log('Detected low-power device or reduced motion preference. Applying low-power optimizations.');
-    } else {
-        body.classList.remove('low-power');
-    }
-};
-
-// Инициализация при загрузке и при изменении настроек (например, с переключением в настройках)
-window.addEventListener('load', detectLowPower);
-window.addEventListener('resize', detectLowPower);
-
-// --- END LOW POWER AND LAZY LOAD SCRIPT ---
 </script>
 
 </body>
