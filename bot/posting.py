@@ -374,7 +374,7 @@ async def tt_publish(db, acc: dict, t: dict, st: dict, s: dict, proxy=None) -> d
         url = f"https://www.tiktok.com/@{user}/video/{pid}" if pid and user else f"https://www.tiktok.com/@{user}" if user else ""
         return {"url": url, "ext": f"tt:{pid or st['publish_id']}", "note": note}
     if status == "SEND_TO_USER_INBOX":
-        return {"url": f"https://www.tiktok.com/@{user}" if user else "", "ext": f"tt:{st['publish_id']}",
+        return {"draft": True, "url": f"https://www.tiktok.com/@{user}" if user else "", "ext": f"tt:{st['publish_id']}",
                 "note": "Ролик лежит в черновиках TikTok — открой приложение TikTok (уведомление «Входящие») и нажми «Опубликовать». "
                         "Сразу в ленту TikTok разрешит после аудита приложения"}
     if status == "FAILED":
@@ -499,12 +499,15 @@ async def vk_publish(db, acc: dict, t: dict, st: dict, s: dict, proxy=None) -> d
     if t["ptype"] == "video":
         if not st.get("video"):
             f = t["flist"][0]
-            v = await _vk("video.save", tok, proxy, name=title or text[:120] or "Видео", description=text[:5000], wallpost=1, **gp)
+            v = await _vk("video.save", tok, proxy, name=title or text[:120] or "Видео", description=text[:5000], wallpost=0, **gp)
             res = await _vk_upload(v["upload_url"], "video_file", f, "video", proxy)
-            st["video"] = f"{v.get('owner_id', owner)}_{res.get('video_id') or v.get('video_id')}"
-        return {"url": f"https://vk.com/video{st['video']}", "ext": f"vkv:{st['video']}",
-                "note": "VK опубликует ролик на стене, когда обработает его (обычно несколько минут)"}
-    attach = []
+            vid = res.get("video_id") or v.get("video_id")
+            if not vid or int(v.get("owner_id") or owner) != owner:
+                raise PostError("VK не подтвердил загрузку видео на выбранную страницу")
+            st["video"] = f"{owner}_{vid}"
+            # Save the attachment before posting to the wall on the next worker tick.
+            return {"wait": True}
+    attach = ["video" + st["video"]] if t["ptype"] == "video" else []
     if t["ptype"] in ("image", "gif"):
         for f in t["flist"][:10]:
             if t["ptype"] == "gif":
@@ -518,7 +521,8 @@ async def vk_publish(db, acc: dict, t: dict, st: dict, s: dict, proxy=None) -> d
                 up = await _vk_upload(srv["upload_url"], "photo", f, "image", proxy)
                 ph = await _vk("photos.saveWallPhoto", tok, proxy, photo=up["photo"], server=up["server"], hash=up["hash"], **gp)
                 attach.append(f"photo{ph[0]['owner_id']}_{ph[0]['id']}")
-    params = {"owner_id": owner, "message": text[:15000]}
+    params = {"owner_id": owner, "message": text[:15000],
+              "guid": st.setdefault("guid", secrets.token_hex(12))}
     if gid:
         params["from_group"] = 1
     if attach:

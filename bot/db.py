@@ -72,7 +72,7 @@ USER_COLUMNS = {
 }
 
 # Колонки контента для автоподгрузки из соцсетей
-CONTENT_COLUMNS = {"ext_id": "TEXT", "likes": "INTEGER DEFAULT 0", "comments": "INTEGER DEFAULT 0", "synced": "TEXT"}
+CONTENT_COLUMNS = {"video_ext": "TEXT", "cover": "TEXT", "ext_id": "TEXT", "likes": "INTEGER DEFAULT 0", "comments": "INTEGER DEFAULT 0", "synced": "TEXT"}
 
 # ---------- Этапы воронки (по порядку) ----------
 STAGES = [
