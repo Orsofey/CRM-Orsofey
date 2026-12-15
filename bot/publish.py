@@ -4,6 +4,7 @@
 файлы Meta забирает по ссылке). Полуавто: YouTube, TikTok, VK, X, Patreon — CRM готовит файлы и подписи,
 присылает всё в Telegram, а опубликованное сама находит при синхронизации (по метке, кодовому слову или названию).
 """
+import html, math
 import json, logging, os, re, secrets, time
 from . import db as dbm, runtime, social
 from .config import cfg
@@ -289,6 +290,18 @@ async def create_post(db, data: dict) -> int:
             pn_board = str(boards[0]["id"])
         if not pn_board or not any(str(b["id"]) == pn_board for b in boards):
             raise ValueError("Выбери доску этого профиля. Если досок нет, создай доску в Pinterest и обнови профиль")
+    if "tg" in plats:
+        preview = build_captions(title, text, kw, {"tg": ""}, False, ptype, tags)
+        override = (data.get("captions") or {}).get("tg") or {}
+        tg_text = override.get("text", preview["tg"]["text"])
+        if len(_plain(tg_text)) > 4096:
+            raise ValueError("Сократи версию Telegram до 4096 символов")
+    for network, limit in (("dc", 2000), ("vk", 15000)):
+        if network in plats:
+            default = build_captions(title, text, kw, {network: ""}, False, ptype, tags)
+            override = (data.get("captions") or {}).get(network) or {}
+            if len(override.get("text", default[network]["text"])) > limit:
+                raise ValueError(f"Сократи версию {PLATFORMS[network]['name']} до {limit} символов")
     publish_at = int(data.get("publish_at") or 0) or dbm.now()
     cur = await db.execute(
         "INSERT INTO posts(title, text, keyword, kind, file, file_name, file_size, duration, width, height, token, publish_at, "
@@ -301,7 +314,11 @@ async def create_post(db, data: dict) -> int:
     caps = build_captions(title, text, kw, codes, with_bot, ptype, tags)
     for p, c in (data.get("captions") or {}).items():          # подписи, поправленные вручную
         if p in caps and isinstance(c, dict):
-            caps[p].update({k: str(v)[:5000] for k, v in c.items() if k in ("title", "text", "tags", "link")})
+            caps[p].update({k: str(v) for k, v in c.items() if k in ("title", "text", "tags", "link")})
+            old = c.get("previewCode")
+            if with_bot and old and re.fullmatch(r"[a-zA-Z0-9_]+_p\d+", old):
+                caps[p]["text"] = re.sub(re.escape(bot_link(old)) + r"(?![\w-])",
+                                         lambda _: bot_link(codes[p]), caps[p]["text"])
     for p in plats:
         mode = "auto" if support(ptype)[p] == "auto" and auto.get(p) else "manual"
         if p == "tg" and ptype in ("video", "gif", "document") and f0.get("size", 0) > TG_MAX:
@@ -361,6 +378,9 @@ async def _targets(db, pid: int) -> list:
         t["name"] = PLATFORMS[t["platform"]]["name"]
         t["status_name"] = STATUS_NAME.get(t["status"], t["status"])
         t["url"] = t["url"] or t.pop("c_url", None) or ""
+        t["editable"] = editable(t)
+        if t["platform"] == "tg" and t["editable"] and len(t["caption"].get("text", "")) > 1024:
+            t["legacy_long"] = not json.loads(t.get("state") or "{}").get("caption_mode")
         t.pop("state", None)
         cur2 = await db.execute("SELECT COUNT(*) FROM users WHERE source=?", (t["code"],))
         t["people"] = (await cur2.fetchone())[0]
@@ -371,6 +391,78 @@ async def _targets(db, pid: int) -> list:
 async def mark_done(db, target_id: int, url: str = ""):
     await db.execute("UPDATE post_targets SET status='done', url=COALESCE(NULLIF(?, ''), url), error=NULL, updated_at=? WHERE id=?",
                      (url.strip(), dbm.now(), target_id))
+    await db.commit()
+
+
+def editable(t):
+    if t["status"] != "done" or t["mode"] != "auto":
+        return False
+    if t["platform"] == "tg":
+        return bool(re.fullmatch(r"tg:-?\d+_\d+", t.get("ext_id") or ""))
+    return t["platform"] in ("vk", "dc") and bool(json.loads(t.get("state") or "{}").get("accs"))
+
+
+async def edit_published(db, bot, tid, text, original):
+    from . import posting, net
+    row = await (await db.execute(
+        "SELECT t.*,p.ptype FROM post_targets t JOIN posts p ON p.id=t.post_id WHERE t.id=?", (tid,))).fetchone()
+    if not row or not editable(dict(row)):
+        raise ValueError("Открой публикацию в соцсети для редактирования")
+    t = dict(row)
+    cap = json.loads(t["caption"])
+    if original != cap.get("text", ""):
+        raise ValueError("Подпись уже изменилась. Открой пост заново")
+    if not text.strip():
+        raise ValueError("Введи текст")
+    state = json.loads(t["state"] or "{}")
+    if t["platform"] == "tg":
+        if not bot:
+            raise ValueError("Бот недоступен")
+        chat, mid = map(int, t["ext_id"][3:].split("_"))
+        separate = state.get("text_message_id")
+        if t["ptype"] != "text" and not state.get("caption_mode") and len(original) > 1024:
+            raise ValueError("Старый пост с отдельным сообщением. Исправь текст в Telegram")
+        message = t["ptype"] == "text" or separate
+        if len(_plain(text)) > (4096 if message else 1024):
+            raise ValueError("Слишком длинный текст для Telegram")
+        args = dict(chat_id=chat, message_id=separate or mid, parse_mode="HTML")
+        try:
+            if message:
+                await bot.edit_message_text(text=text, **args)
+            else:
+                await bot.edit_message_caption(caption=text, **args)
+        except Exception as exc:
+            if "message is not modified" not in str(exc):
+                raise ValueError("Telegram не принял правки. Проверь длину, разметку и права бота") from exc
+    else:
+        platform = t["platform"]
+        if len(text) > (2000 if platform == "dc" else 15000):
+            raise ValueError("Текст превышает лимит соцсети")
+        accounts = {str(a["id"]): a for a in await social.publish_accounts(db, platform)}
+        settings = await dbm.get_settings(db)
+        proxy = social.proxy_url(settings)
+        done = 0
+        for key, st in state["accs"].items():
+            acc = accounts.get(key)
+            if not acc:
+                raise ValueError(f"Профиль отключён. Обновлено профилей: {done}")
+            try:
+                if platform == "vk":
+                    await posting.edit_wall(db, acc, st, settings, proxy, text)
+                else:
+                    mid = st["ext"].split(":")[1]
+                    url = acc["data"]["webhook"] + "/messages/" + mid
+                    r = await net.request("PATCH", url, proxy=proxy,
+                                          json={"content": text, "allowed_mentions": {"parse": []}})
+                    if not r.ok:
+                        raise ValueError("Discord не принял изменения")
+            except Exception as exc:
+                why = str(exc) if isinstance(exc, posting.PostError) else "Проверь доступ и исходный пост"
+                raise ValueError(f"Не удалось изменить {acc['name']}. {why}. Обновлено профилей: {done}") from exc
+            done += 1
+    cap["text"] = text
+    await db.execute("UPDATE post_targets SET caption=?, updated_at=? WHERE id=? AND status='done'",
+                     (json.dumps(cap, ensure_ascii=False), dbm.now(), tid))
     await db.commit()
 
 
@@ -588,17 +680,22 @@ async def _publish_tg(db, bot, t: dict):
     kb = None if friend else \
         InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🎁 Забрать подарок", url=bot_link(t["code"]))]])
     files, ptype = t["flist"], t["ptype"]
-    long_cap = len(cap) > 1024           # подпись к медиа — до 1024 символов; длиннее — отдельным сообщением
+    if len(_plain(cap)) > 4096:
+        raise ValueError("Текст Telegram длиннее 4096 символов")
+    separate = None
+    long_cap = len(_plain(cap)) > 1024           # подпись к медиа — до 1024 символов; длиннее — отдельным сообщением
     media_cap = None if long_cap else cap
     if ptype == "text":
-        msg = await bot.send_message(chat, cap[:4096], parse_mode="HTML", reply_markup=kb)
+        msg = await bot.send_message(chat, cap, parse_mode="HTML", reply_markup=kb)
     elif ptype == "image" and len(files) > 1:
         group = [InputMediaPhoto(media=FSInputFile(f["path"], filename=f["name"]), has_spoiler=bool(t.get("adult")),
                                  caption=(media_cap if i == 0 else None), parse_mode="HTML") for i, f in enumerate(files[:10])]
         msgs = await bot.send_media_group(chat, group)
         msg = msgs[0]
         if long_cap or kb:     # у альбома не бывает кнопок — кнопку и длинный текст шлём следом
-            await bot.send_message(chat, cap[:4096] if long_cap else "🎁 Подарок — по кнопке ниже", parse_mode="HTML", reply_markup=kb)
+            follow = await bot.send_message(chat, cap if long_cap else "🎁 Подарок — по кнопке ниже", parse_mode="HTML", reply_markup=kb)
+            if long_cap:
+                separate = follow.message_id
     else:
         f = files[0]
         inp = FSInputFile(f["path"], filename=f["name"])
@@ -616,7 +713,9 @@ async def _publish_tg(db, bot, t: dict):
             msg = await bot.send_video(chat, inp, supports_streaming=True, width=t["width"] or None, height=t["height"] or None,
                                        duration=int(t["duration"]) if t["duration"] else None, **kw)
         if long_cap:
-            await bot.send_message(chat, cap[:4096], parse_mode="HTML", reply_markup=kb)
+            follow = await bot.send_message(chat, cap, parse_mode="HTML", reply_markup=kb)
+            separate = follow.message_id
+    await db.execute("UPDATE post_targets SET state=? WHERE id=?", (json.dumps({"text_message_id": separate, "caption_mode": True}), t["id"]))
     ch = msg.chat
     url = f"https://t.me/{ch.username}/{msg.message_id}" if getattr(ch, "username", None) else \
         f"https://t.me/c/{str(ch.id).replace('-100', '', 1)}/{msg.message_id}"
@@ -634,24 +733,25 @@ def ig_jpeg(f: dict) -> str:
     и добавляем поля (картинка не обрезается). Возвращает ссылку на готовый файл."""
     path = f["path"]
     try:
-        from PIL import Image
+        from PIL import Image, ImageOps
     except ImportError:
         return file_url(f)
     with Image.open(path) as im:
-        im = im.convert("RGB")
+        rotated = im.getexif().get(274, 1) != 1
+        im = ImageOps.exif_transpose(im).convert("RGB")
         w, h = im.size
         ratio = w / h
         if ratio < 0.8:
-            nw, nh = int(h * 0.8), h
+            nw, nh = math.ceil(h * 0.8), h
         elif ratio > 1.91:
-            nw, nh = w, int(w / 1.91)
+            nw, nh = w, math.ceil(w / 1.91)
         else:
             nw, nh = w, h
         if (nw, nh) != (w, h):
             bg = Image.new("RGB", (nw, nh), (255, 255, 255))
             bg.paste(im, ((nw - w) // 2, (nh - h) // 2))
             im = bg
-        if path.lower().endswith((".jpg", ".jpeg")) and (nw, nh) == (w, h):
+        if not rotated and path.lower().endswith((".jpg", ".jpeg")) and (nw, nh) == (w, h):
             return file_url(f)
         token = secrets.token_urlsafe(18)
         out = os.path.join(media_dir(), token + ".jpg")
@@ -797,7 +897,7 @@ async def notify_manual(db, bot):
 
 
 def _plain(s: str) -> str:
-    return re.sub(r"</?b>", "", s).replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
+    return html.unescape(re.sub(r"</?(?:b|i|u|s|code|tg-spoiler)>", "", s))
 
 
 async def detect_published(db):

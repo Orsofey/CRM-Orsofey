@@ -488,6 +488,30 @@ async def _vk_upload(url: str, field: str, f: dict, ptype: str, proxy=None) -> d
     return j
 
 
+async def edit_wall(db, acc, st, settings, proxy, text):
+    owner, pid = map(int, st["ext"][3:].split("_"))
+    if owner != int(acc.get("ext") or acc["data"].get("vk_user") or 0):
+        raise PostError("VK: изменился владелец стены")
+    token = await vk_token(db, acc, settings, proxy)
+    result = await _vk("wall.getById", token, proxy, posts=f"{owner}_{pid}")
+    posts = result.get("items") if isinstance(result, dict) else result
+    if not posts or posts[0].get("id") != pid or posts[0].get("owner_id") != owner:
+        raise PostError("VK: запись недоступна")
+    attachments = []
+    for item in posts[0].get("attachments", []):
+        kind = item["type"]
+        if kind not in ("photo", "doc", "video"):
+            raise PostError("Измени эту запись в VK, чтобы сохранить вложения")
+        media = item[kind]
+        ref = f"{kind}{media['owner_id']}_{media['id']}"
+        if media.get("access_key"):
+            ref += "_" + media["access_key"]
+        attachments.append(ref)
+    if not await _vk("wall.edit", token, proxy, owner_id=owner, post_id=pid,
+                     message=text, attachments=",".join(attachments)):
+        raise PostError("VK не подтвердил изменение")
+
+
 async def vk_publish(db, acc: dict, t: dict, st: dict, s: dict, proxy=None) -> dict:
     tok = await vk_token(db, acc, s, proxy)
     owner = int(acc.get("ext") or acc["data"].get("vk_user") or 0)
