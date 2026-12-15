@@ -1136,7 +1136,14 @@ function personRow(u){
 function openSheet(html){ const sh=$("#sheet"), was=sh.classList.contains("open"); sh.innerHTML = html; sh.classList.add("open"); $("#sheetbg").classList.add("open");
   if (!was) animateIn(sh, true); else glideSegs(sh);
   $("#sheet").querySelectorAll("[data-close]").forEach(b=>b.onclick=closeSheet); $("#sheet").scrollTop=0; }
-function closeSheet(){ $("#sheet").classList.remove("open"); $("#sheetbg").classList.remove("open"); }
+function closeSheet(){
+  const sh=$("#sheet");
+  if(!sh.classList.contains("open"))return;
+  // Flush the current form while its inputs and the open state are still available.
+  if(!sh.dispatchEvent(new Event("beforeclose",{cancelable:true})))return;
+  sh.classList.remove("open");
+  $("#sheetbg").classList.remove("open");
+}
 $("#sheetbg").onclick = closeSheet;
 (function cursorLight(){
   if (!matchMedia("(hover: hover) and (pointer: fine)").matches) return;
@@ -2076,6 +2083,7 @@ async function postForm(draft=null){
   const cleanup=new MutationObserver(()=>{
     if(field.isConnected && sh.classList.contains("open"))return;
     cleanup.disconnect();
+    sh.removeEventListener("beforeclose",saveBeforeClose);
     for(const event of ["input","change","click"])sh.removeEventListener(event,changed);
     drawDrafts();
     clearTimeout(capTimer);
@@ -2196,6 +2204,22 @@ async function postForm(draft=null){
     draftFile("put",item.key,item.file).catch(()=>{lost=true;toast("Не удалось сохранить файл в черновик")})
       .finally(()=>{saving--;if(!sent&&field.isConnected)save()});
   };
+  function saveBeforeClose(event){
+    if(starting||sent||!field.isConnected)return;
+    if(!last&&!F.files.length&&!["ftitle","ftext","fkw","ftags","fsource","fat"].some(id=>$("#"+id).value.trim())
+        && !Object.values(F.captions||{}).some(c=>c._edited))return;
+    if(!save()){
+      event.preventDefault();
+      toast("Не удалось сохранить черновик. Редактор оставлен открытым");
+      return;
+    }
+    if(lost&&!confirm("Текст сохранён, но не все файлы доступны. Закрыть редактор?")){
+      event.preventDefault();
+      return;
+    }
+    toast(lost?"Сохранён текст черновика":saving?"Черновик сохранён, файлы сохраняются…":"Сохранено в черновики");
+  }
+  sh.addEventListener("beforeclose",saveBeforeClose);
   saveBtn.onclick=()=>{if(save()&&!lost)closeSheet()};
   const changed=e=>{
     if(e.type==="click"&&!e.target.closest("[data-pt],[data-ptype],[data-adult],[data-kind],[data-when],[data-del],#fkwgen"))return;
