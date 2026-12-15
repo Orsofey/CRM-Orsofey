@@ -30,12 +30,13 @@ PLATFORMS = {
 }
 ORDER = ["yt", "tt", "ig", "vk", "tg", "x", "bs", "pn", "dc", "fa", "e6", "pt", "ss"]
 MULTI = ("bs", "pn", "dc", "e6", "yt", "tt", "vk", "x", "fa")   # публикуем сами во все аккаунты с «Публиковать сюда» и правами
-PTYPES = {"video": "Видео", "image": "Фото", "gif": "GIF", "text": "Текст"}
+PTYPES = {"video": "Видео", "image": "Фото", "gif": "GIF", "document": "Документ", "text": "Текст"}
 # Что умеет каждая соцсеть для каждого типа поста: auto — CRM публикует сама (если подключено), manual — выкладываешь ты
 # Patreon и SubscribeStar не дают API для публикации постов, YouTube — для постов «Сообщества»: там остаётся «вручную»
 # (всё готовое — в карточке поста в CRM: скачать файл, скопировать подпись).
 _NEW = {"bs": "auto", "pn": "auto", "dc": "auto", "fa": "manual", "e6": "auto", "ss": "manual"}
 SUPPORT = {
+    "document": {"vk": "auto", "tg": "auto"},
     "video": {"yt": "auto", "tt": "auto", "ig": "auto", "vk": "auto", "tg": "auto", "x": "auto", "pt": "manual", **_NEW},
     "image": {"yt": "manual", "tt": "auto", "ig": "auto", "vk": "auto", "tg": "auto", "x": "auto", "pt": "manual", **_NEW, "fa": "auto"},
     "gif": {"vk": "auto", "tg": "auto", "x": "auto", "pt": "manual", **_NEW, "fa": "auto"},
@@ -253,8 +254,8 @@ async def create_post(db, data: dict) -> int:
     if ptype == "text":
         files = []
     elif not files:
-        raise ValueError({"video": "Выбери видео", "image": "Выбери фото", "gif": "Выбери GIF"}[ptype])
-    elif ptype in ("video", "gif") and len(files) > 1:
+        raise ValueError({"video": "Выбери видео", "image": "Выбери фото", "gif": "Выбери GIF", "document": "Выбери документ"}[ptype])
+    elif ptype in ("video", "gif", "document") and len(files) > 1:
         files = files[:1]
     adult = data.get("adult") if data.get("adult") in ADULT_LEVELS else ""
     auto = await auto_available(db)
@@ -288,7 +289,7 @@ async def create_post(db, data: dict) -> int:
             caps[p].update({k: str(v)[:5000] for k, v in c.items() if k in ("title", "text", "tags", "link")})
     for p in plats:
         mode = "auto" if support(ptype)[p] == "auto" and auto.get(p) else "manual"
-        if p == "tg" and ptype in ("video", "gif") and f0.get("size", 0) > TG_MAX:
+        if p == "tg" and ptype in ("video", "gif", "document") and f0.get("size", 0) > TG_MAX:
             mode = "manual"     # больше 50 МБ бот отправить не может
         if p == "tg" and ptype == "image" and any(f["size"] > TG_PHOTO_MAX for f in files):
             mode = "manual"
@@ -584,6 +585,9 @@ async def _publish_tg(db, bot, t: dict):
             kw["has_spoiler"] = True            # 18+: медиа размыто, пока человек сам не нажмёт
         if ptype == "image":
             msg = await bot.send_photo(chat, inp, **kw)
+        elif ptype == "document":
+            kw.pop("has_spoiler", None)
+            msg = await bot.send_document(chat, inp, **kw)
         elif ptype == "gif":
             msg = await bot.send_animation(chat, inp, **kw)
         else:
@@ -718,7 +722,7 @@ async def notify_manual(db, bot):
         if not manual:
             continue
         names = ", ".join(t["name"] for t in manual)
-        what = {"video": "видео", "image": "фото", "gif": "GIF", "text": "текст"}[p["ptype"]]
+        what = {"video": "видео", "image": "фото", "gif": "GIF", "document": "Документ", "text": "текст"}[p["ptype"]]
         for a in to:
             try:
                 from aiogram.types import FSInputFile, InputMediaPhoto
@@ -739,6 +743,12 @@ async def notify_manual(db, bot):
                     else:
                         for f in ok:
                             await bot.send_document(a, FSInputFile(f["path"], filename=f["name"]))
+                elif p["ptype"] == "document" and ok:
+                    f = ok[0]
+                    if f["size"] <= TG_MAX:
+                        await bot.send_document(a, FSInputFile(f["path"], filename=f["name"]))
+                    elif cfg.public_url:
+                        await bot.send_message(a, f"Скачать документ: {file_url(f)}?dl=1")
                 elif p["ptype"] in ("video", "gif") and ok:
                     f = ok[0]
                     if f["size"] <= TG_MAX:
