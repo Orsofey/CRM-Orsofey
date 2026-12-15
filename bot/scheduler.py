@@ -1,7 +1,7 @@
 """Фоновые задачи: напоминания застрявшим (раз в 5 минут), ежедневная сводка автору, автоподгрузка соцсетей (раз в 3 ч)."""
 import asyncio, datetime as dt, logging, re
 from aiogram import Bot
-from . import texts, keyboards as kb, db as dbm, crm, notify, social, publish, analytics, workspaces, packs, media_digest
+from . import texts, keyboards as kb, db as dbm, crm, notify, social, publish, analytics, workspaces, packs
 from .config import cfg
 
 log = logging.getLogger(__name__)
@@ -96,17 +96,6 @@ async def maybe_compact(db):
     if await dbm.get_setting(db, "compact_day", "") != today:
         await dbm.set_setting(db, "compact_day", today)
         await analytics.compact(db)
-
-
-async def run_media_digest():
-    """Доставка media не зависит от напоминаний и синхронизации соцсетей."""
-    while True:
-        try:
-            log.info("Media digest loop entered")
-            media_digest.main()
-        except Exception as e:
-            log.exception("Ошибка media digest: %s", e)
-        await asyncio.sleep(300)
 
 
 async def run(bot: Bot, db):
