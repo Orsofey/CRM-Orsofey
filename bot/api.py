@@ -335,6 +335,11 @@ async def handle(db, ctx: Ctx, method: str, path: str, q: dict, body: dict) -> t
             why = await publish.make_auto(db, tid)
             if why:
                 return 400, {"error": why}
+        elif action == "edit":
+            try:
+                await publish.edit_published(db, ctx.bot, tid, str(body.get("text") or ""), body.get("original"))
+            except ValueError as exc:
+                return 400, {"error": str(exc)}
         elif action == "caption" and isinstance(body.get("caption"), dict):
             await publish.update_caption(db, tid, {k: str(v) for k, v in body["caption"].items() if k in ("title", "text")})
         else:

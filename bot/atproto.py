@@ -390,9 +390,9 @@ def fit_text(text: str, limit: int = TEXT_MAX) -> str:
 
 
 def jpeg_under(path: str, limit: int = IMG_MAX) -> tuple[bytes, int, int]:
-    from PIL import Image
+    from PIL import Image, ImageOps
     with Image.open(path) as im:
-        im = im.convert("RGB")
+        im = ImageOps.exif_transpose(im).convert("RGB")
         w, h = im.size
         scale = min(1.0, 2000 / max(w, h))
         if scale < 1:
