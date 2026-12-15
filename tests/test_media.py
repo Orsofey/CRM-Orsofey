@@ -71,11 +71,15 @@ class MediaTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(out["draft"])
 
     async def test_youtube_upload(self):
-        t = {"cap":{"title":"title"},"ptype":"video","flist":[{"size":3,"path":"example.mp4"}]}
+        t = {"cap":{"title":"title","text":"body"},"ptype":"video","flist":[{"size":3,"path":"example.mp4"}]}
         with patch.object(posting,"google_token",return_value="fake"), patch.object(posting,"_chunk",return_value=b"abc"), \
-             patch.object(net,"request",side_effect=[net.Resp(200,{"location":"upload"}),net.Resp(201,body='{"id":"abc"}')]):
+             patch.object(net,"request",side_effect=[net.Resp(200,{"location":"upload"}),net.Resp(201,body='{"id":"abc"}')]) as req:
             out = await posting.yt_publish(self.conn,{},t,{},{})
             self.assertEqual(out["ext"],"yt:abc")
+            meta = req.await_args_list[0].kwargs["json"]
+            self.assertEqual(meta["status"]["privacyStatus"],"public")
+            self.assertEqual((meta["snippet"]["title"],meta["snippet"]["description"]),("title","body"))
+            self.assertTrue(posting._yt_done({},net.Resp(200,body='{"id":"abc","status":{"privacyStatus":"private"}}'))["limited"])
 
     async def test_x_text(self):
         with patch.object(posting,"x_token",return_value="fake"), \
@@ -207,3 +211,71 @@ class MediaTests(unittest.IsolatedAsyncioTestCase):
             "captions": {"vk": {"text": "Draft " + publish.bot_link("vk_p99"), "previewCode": "vk_p99"}}})
         target = (await publish.get_post(self.conn,pid))["targets"][0]
         self.assertEqual(target["caption"]["text"], "Draft " + publish.bot_link(target["code"]))
+
+    def test_upload_only_is_not_direct(self):
+        acc = {"kind":"tt","data":{"access":"fake","scope":"video.list,video.upload"}}
+        self.assertFalse(posting.can_publish(acc))
+        acc["data"]["scope"] += ",video.publish"
+        self.assertTrue(posting.can_publish(acc))
+
+    async def test_tiktok_direct_video_and_audit_error(self):
+        info = {"privacy_level_options":["PUBLIC_TO_EVERYONE"],"comment_disabled":True}
+        acc = {"id":2,"kind":"tt","data":{"access":"fake","scope":"video.publish,video.upload","expires":db.now()+3600}}
+        cap = publish.build_captions("Заголовок","Описание #тест","",{"tt":"tt_p1"})["tt"]
+        cap["tt_options"] = {"accounts":[2],"privacy":"PUBLIC_TO_EVERYONE","comment":True}
+        target = {"cap":cap,"ptype":"video","flist":[{"size":3,"path":"clip.mp4"}]}
+        creator = net.Resp(200,body=json.dumps({"data":info}))
+        reject = net.Resp(403,body='{"error":{"code":"unaudited_client_can_only_post_to_private_accounts"}}')
+        with patch.object(net,"request",side_effect=[creator,reject]) as request:
+            with self.assertRaisesRegex(posting.PostError,"аудит"):
+                await posting.tt_publish(self.conn,acc,target,{}, {})
+            self.assertEqual(request.await_count,2)
+            self.assertTrue(request.await_args.args[1].endswith("/video/init/"))
+            opts = request.await_args.kwargs["json"]["post_info"]
+            self.assertEqual(opts["title"],"Заголовок\n\nОписание #тест")
+            self.assertTrue(opts["disable_comment"])
+        state = {}
+        init = net.Resp(200,body='{"data":{"upload_url":"upload","publish_id":"post"}}')
+        complete = net.Resp(200,body='{"data":{"status":"PUBLISH_COMPLETE","publicaly_available_post_id":["23"]}}')
+        with patch.object(posting,"_chunk",return_value=b"abc"), patch.object(net,"request",side_effect=[creator,init,net.Resp(201),complete]):
+            self.assertTrue((await posting.tt_publish(self.conn,acc,target,state,{}))["wait"])
+            self.assertEqual(state["mode"],"direct")
+            self.assertEqual((await posting.tt_publish(self.conn,acc,target,state,{}))["ext"],"tt:23")
+
+    async def test_tiktok_direct_photo(self):
+        acc = {"id":2,"data":{"access":"fake"}}
+        target = {"cap":{"title":"Title","text":"Body","tt_options":{"accounts":[2],"privacy":"PUBLIC_TO_EVERYONE"}},
+                  "ptype":"image","flist":[{}]}
+        info = {"privacy_level_options":["PUBLIC_TO_EVERYONE"]}
+        with patch.object(posting,"tt_creator",return_value=info), patch.object(posting,"cfg") as cfg, \
+             patch.object(publish,"ig_jpeg",return_value="photo"), patch.object(net,"request",return_value=net.Resp(200,body='{"data":{"publish_id":"ok"}}')) as req:
+            cfg.public_url = "https://example.org"
+            await posting.tt_publish(self.conn,acc,target,{}, {})
+            payload = req.await_args.kwargs["json"]
+            self.assertEqual(payload["post_mode"],"DIRECT_POST")
+            self.assertEqual((payload["post_info"]["title"],payload["post_info"]["description"]),("Title","Body"))
+
+    async def test_vk_caption_on_wall_and_video(self):
+        acc = {"ext":"-25","data":{"vk_access":"fake"}}
+        for kind in ("video","image","text"):
+            cap = publish.build_captions("Заголовок","Описание","",{"vk":"vk_p1"},True,kind)["vk"]
+            target = {"ptype":kind,"flist":[{}],"cap":cap}
+            state = {}
+            answers = [{"post_id":42}]
+            if kind == "video":
+                answers.insert(0,{"upload_url":"upload","owner_id":-25,"video_id":5})
+            if kind == "image":
+                answers[:0] = [{"upload_url":"upload"},[{"owner_id":-25,"id":6}]]
+            with patch.object(posting,"_vk",side_effect=answers) as vk, patch.object(posting,"_vk_upload",return_value={"server":1,"photo":"p","hash":"h"}):
+                if kind == "video":
+                    await posting.vk_publish(self.conn,acc,target,state,{})
+                    self.assertEqual(vk.await_args.kwargs["name"],"Заголовок")
+                    self.assertIn("Описание",vk.await_args.kwargs["description"])
+                await posting.vk_publish(self.conn,acc,target,state,{})
+                self.assertTrue(vk.await_args.kwargs["message"].startswith("Заголовок\n\nОписание"))
+                self.assertEqual(vk.await_args.args[0],"wall.post")
+
+    async def test_direct_only_rejects_manual_before_creation(self):
+        with self.assertRaisesRegex(ValueError,"YouTube"):
+            await publish.create_post(self.conn,{"ptype":"text","text":"Hi","platforms":["yt"],"direct_only":True})
+        self.assertFalse(await publish.list_posts(self.conn))

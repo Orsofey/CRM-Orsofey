@@ -292,6 +292,23 @@ async def handle(db, ctx: Ctx, method: str, path: str, q: dict, body: dict) -> t
         except social.SyncError as e:
             return 400, {"error": str(e)}
     # ---------------- Публикация
+    if method == "GET" and path == "/api/post/tiktok":
+        from . import posting
+        settings = await dbm.get_settings(db)
+        creators = []
+        for acc in await social.publish_accounts(db, "tt"):
+            if not posting.can_publish(acc):
+                continue
+            try:
+                info = await posting.tt_creator(db, acc, settings, social.proxy_url(settings))
+            except posting.PostError as exc:
+                return 400, {"error": str(exc)}
+            except Exception:
+                return 503, {"error": "TikTok не ответил. Повтори проверку доступа"}
+            creators.append(dict(info, id=acc["id"], name=acc["name"]))
+        if not creators:
+            return 400, {"error": "Нужно разрешение TikTok Direct Post (video.publish)"}
+        return 200, {"creators": creators}
     if method == "GET" and path == "/api/posts":
         s = await dbm.get_settings(db)
         auto = await publish.auto_available(db)
