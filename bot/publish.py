@@ -273,14 +273,29 @@ async def create_post(db, data: dict) -> int:
     f0 = files[0] if files else {}
     short = (data["kind"] == "short" if data.get("kind") in ("short", "long") else is_short(dur, f0.get("width"), f0.get("height"))) \
         if ptype == "video" else True
+    pn_account = pn_board = None
+    if "pn" in plats and auto.get("pn"):
+        accounts = await social.publish_accounts(db, "pn")
+        chosen = str(data.get("pn_account") or "")
+        if not chosen and len(accounts) == 1:
+            chosen = str(accounts[0]["id"])
+        profile = next((a for a in accounts if str(a["id"]) == chosen), None)
+        if not profile:
+            raise ValueError("Выбери профиль Pinterest для этой публикации")
+        pn_account = profile["id"]
+        pn_board = str(data.get("pn_board") or profile["data"].get("board_id") or "")
+        boards = profile["data"].get("boards") or []
+        if not pn_board and len(boards) == 1:
+            pn_board = str(boards[0]["id"])
+        if not pn_board or not any(str(b["id"]) == pn_board for b in boards):
+            raise ValueError("Выбери доску этого профиля. Если досок нет, создай доску в Pinterest и обнови профиль")
     publish_at = int(data.get("publish_at") or 0) or dbm.now()
     cur = await db.execute(
         "INSERT INTO posts(title, text, keyword, kind, file, file_name, file_size, duration, width, height, token, publish_at, "
-        "created_at, ptype, files, adult, tags, source) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "created_at, ptype, files, adult, tags, source, pn_account, pn_board) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (title, text, kw, "short" if short else "long", f0.get("path"), f0.get("name"), f0.get("size"), dur, f0.get("width"),
-         f0.get("height"), f0.get("token"), publish_at, dbm.now(), ptype, json.dumps(files, ensure_ascii=False), adult, tags, source))
-    cur = await db.execute("SELECT last_insert_rowid()")
-    pid = (await cur.fetchone())[0]
+         f0.get("height"), f0.get("token"), publish_at, dbm.now(), ptype, json.dumps(files, ensure_ascii=False), adult, tags, source, pn_account, pn_board))
+    pid = cur.lastrowid
     codes = make_codes(plats, ptype, short, pid)
     with_bot = not await dbm.get_setting(db, "ws_owner", "")
     caps = build_captions(title, text, kw, codes, with_bot, ptype, tags)
@@ -421,11 +436,11 @@ def _remove_files(p: dict):
 async def delete_post(db, pid: int):
     cur = await db.execute("SELECT * FROM posts WHERE id=?", (pid,))
     r = await cur.fetchone()
-    if r:
-        _remove_files(dict(r))
     await db.execute("DELETE FROM post_targets WHERE post_id=?", (pid,))
     await db.execute("DELETE FROM posts WHERE id=?", (pid,))
     await db.commit()
+    if r:
+        _remove_files(dict(r))
 
 
 # ------------------------------------------------------------------ публикация (фоновая задача, раз в 30 с)
@@ -436,9 +451,12 @@ async def tick(db, bot, http=None):
                      "WHERE status='scheduled' AND post_id IN (SELECT id FROM posts WHERE publish_at <= ?)", (now, now))
     await db.commit()
     cur = await db.execute("SELECT t.*, p.title, p.text, p.file, p.file_name, p.token, p.width, p.height, p.duration, p.file_size, "
-                           "p.ptype, p.files, p.adult, p.tags, p.source, p.kind FROM post_targets t JOIN posts p ON p.id=t.post_id "
+                           "p.ptype, p.files, p.adult, p.tags, p.source, p.kind, p.pn_account, p.pn_board FROM post_targets t JOIN posts p ON p.id=t.post_id "
                            "WHERE t.status IN ('queued','processing') AND t.mode='auto'")
     for t in [dict(r) for r in await cur.fetchall()]:
+        if not await (await db.execute("SELECT 1 FROM post_targets WHERE id=? AND status IN ('queued','processing')",
+                                       (t["id"],))).fetchone():
+            continue
         t["ptype"] = t.get("ptype") or "video"
         t["flist"] = post_files(t)
         t["adult"] = t.get("adult") or ""
@@ -482,6 +500,10 @@ async def _publish_multi(db, t: dict):
     px = social.proxy_url(s)
     state = json.loads(t.get("state") or "{}")
     accs = [a for a in await social.publish_accounts(db, t["platform"]) if posting.can_publish(a)]
+    if t["platform"] == "pn" and t.get("pn_account"):
+        accs = [a for a in accs if a["id"] == t["pn_account"]]
+        if not accs:
+            raise RuntimeError("Выбранный профиль Pinterest отключён. Другие профили не использовались")
     if t["adult"] and t["platform"] == "dc":
         accs = [a for a in accs if a["data"].get("adult")]
     if not accs:

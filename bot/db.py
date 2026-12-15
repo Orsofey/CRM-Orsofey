@@ -204,7 +204,7 @@ async def migrate(db):
     cur = await db.execute("PRAGMA table_info(posts)")
     have_p = {r[1] for r in await cur.fetchall()}
     for col, typ in (("ptype", "TEXT DEFAULT 'video'"), ("files", "TEXT"), ("adult", "TEXT DEFAULT ''"), ("tags", "TEXT DEFAULT ''"),
-                     ("source", "TEXT DEFAULT ''")):
+                     ("source", "TEXT DEFAULT ''"), ("pn_account", "INTEGER"), ("pn_board", "TEXT")):
         if col not in have_p:
             await db.execute(f"ALTER TABLE posts ADD COLUMN {col} {typ}")
     cur = await db.execute("PRAGMA table_info(channel_stats)")
