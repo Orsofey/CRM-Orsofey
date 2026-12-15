@@ -1912,7 +1912,7 @@ function postCard(p){
   const t = p.ptype||"video";
   return `<div class="glass card postc" data-post="${p.id}">
     <div class="row"><span>${PT_ICON[t]}</span><b style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(p.title||p.text.slice(0,60)||"Без названия")}</b><span class="muted" style="font-size:12.5px">${t==="video"?(p.kind==="short"?"шортс":"видео"):(S.pubmeta.ptypes[t]||"").toLowerCase()} · ${dateStr(p.publish_at)}</span></div>
-    <div class="row mt8 wrap">${p.targets.map(t=>`<span class="pill ${ST_CLS[t.status]||""}" title="${esc(t.status_name)}">${t.status==="done"?"✓":t.status==="error"?"!":t.status==="ready"?"✋":"…"} ${esc(t.name)}${t.views?` · ${shortNum(t.views)}`:""}</span>`).join("")}<button class="btn small danger post-delete" data-remove>Удалить</button></div>
+    <div class="row mt8 wrap">${p.targets.map(t=>`<span class="pill ${ST_CLS[t.status]||""}" title="${esc(t.status_name)}">${t.status==="done"?"✓":t.status==="limited"?"🔒":t.status==="error"?"!":t.status==="ready"?"✋":"…"} ${esc(t.name)}${t.views?` · ${shortNum(t.views)}`:""}</span>`).join("")}<button class="btn small danger post-delete" data-remove>Удалить</button></div>
   </div>`;
 }
 function fmtDur(s){ s=Math.round(s||0); return `${Math.floor(s/60)}:${String(s%60).padStart(2,"0")}`; }
@@ -1948,7 +1948,9 @@ async function postForm(draft=null){
   const sup = () => d.support[F.ptype] || {};
   const blockReason = p => { if (!F.adult) return ""; if (d.adult[p]==null) return (d.adult_block||{})[p] || "не разрешает 18+";
     if (p==="tg" && !d.auto.tg_adult) return "нужен отдельный канал для 18+ (Настройки)"; if (p==="dc" && !d.auto.dc_adult) return "нет канала Discord с отметкой 18+"; return ""; };
-  const mode = p => { const m = sup()[p]; if (!m || blockReason(p)) return null; return m==="auto" && d.auto[p] ? "публикует CRM" : "ты выкладываешь"; };
+  const direct=p=>sup()[p]==="auto"&&d.auto[p]&&(p!=="pn"||pinLive);
+  const mode=p=>!sup()[p]||blockReason(p)?null:direct(p)?"Прямая отправка":$("#manualMode").checked&&!(p==="pn"&&d.auto.pn)?"Вручную":null;
+  const unavailable=p=>p==="tt"?"Нужен Direct Post · video.publish":p==="pn"?"Нужен Standard":sup()[p]==="manual"?"Только вручную":"Подключи публикацию";
   const note = p => d.notes[`${p}:${F.ptype}`] || "";
   const ACCEPT = {video:"video/*", image:"image/jpeg,image/png,image/webp", gif:"image/gif,video/mp4"};
   const LABEL = {video:"📹 Выбрать видео", image:"🖼 Выбрать фото (до 10)", gif:"✨ Выбрать GIF", document:"📎 Выбрать документ"};
@@ -1962,10 +1964,10 @@ async function postForm(draft=null){
       <div class="seg mt8" id="fkind" style="display:none"><button data-kind="short">Шортс / Reels</button><button data-kind="long">Длинное видео</button></div>
     </div>
     <div class="blk"><div class="lbl" id="ftextlbl">2. Текст</div>
-      <input class="field" id="ftitle" placeholder="Заголовок (YouTube, VK, Telegram, Patreon)" maxlength="100">
+      <input class="field" id="ftitle" placeholder="Заголовок публикации" maxlength="100">
       <div class="hint">Общий текст для всех сетей. Для оформления отдельной версии нажми «Форматирование» под превью.</div><textarea class="field mt8" id="ftext" placeholder="Текст — один на все соцсети" rows="4"></textarea>
       <div class="row mt8" ${S.meta.ws_main?"":'style="display:none"'}><input class="field" id="fkw" placeholder="Кодовое слово, например АГЕНТ" style="flex:1" maxlength="30"><button class="btn ghost small" id="fkwgen">Придумать</button></div>
-      <div class="muted" style="font-size:12.5px;margin-top:4px;${S.meta.ws_main?"":"display:none"}">Слово попадёт в подписи TikTok и Instagram: «напиши боту АГЕНТ». Ссылки с метками в YouTube, VK, X и Telegram CRM поставит сама.</div>
+      <div class="muted" style="font-size:12.5px;margin-top:4px;${S.meta.ws_main?"":"display:none"}">Слово попадёт в подпись Instagram: «напиши боту АГЕНТ». Ссылки с метками в YouTube, VK, X и Telegram CRM поставит сама.</div>
     </div>
     <div class="blk"><div class="lbl">🔞 Возрастная метка</div>
       <div class="seg wrap" id="fadult">${Object.entries(d.adult_levels||{"":"Без 18+"}).map(([k,n])=>`<button data-adult="${k}" class="${k===""?"on":""}">${esc(n)}</button>`).join("")}</div>
@@ -1973,7 +1975,20 @@ async function postForm(draft=null){
       <input class="field mt8" id="ftags" placeholder="Теги через пробел: для e621, Fur Affinity (например: wolf male solo digital_media_(artwork))">
       <input class="field mt8" id="fsource" placeholder="Источник для e621 (ссылка на твою страницу) — необязательно" style="display:none">
     </div>
-    <div class="blk"><div class="lbl" id="fplatlbl">3. Куда</div><div class="pgrid" id="fplats"></div></div>
+    <div class="blk"><div class="lbl" id="fplatlbl">3. Куда</div><div class="hint">По умолчанию доступны только прямые отправки. Серые площадки не получат пост.</div><div class="pgrid" id="fplats"></div>
+      <label class="row mt12"><input type="checkbox" id="manualMode"> Разрешить подготовку для ручной публикации</label></div>
+    <section class="blk" id="ttTarget" hidden>
+      <div class="lbl">TikTok · Direct Post</div><div id="ttCheck" class="hint" role="status"></div>
+      <div id="ttFields" hidden>
+        <label>Кто увидит публикацию<select class="field mt8" id="ttPrivacy"></select></label>
+        <div class="row wrap mt12"><label><input type="checkbox" id="tt_comment"> Комментарии</label>
+          <label><input type="checkbox" id="tt_duet"> Дуэт</label><label><input type="checkbox" id="tt_stitch"> Сшивание</label></div>
+        <label class="row mt12"><input type="checkbox" id="ttAd"> Продвижение бренда, товара или услуги</label>
+        <div id="ttBrands" hidden><label><input type="checkbox" id="tt_brand"> Свой бренд · промоматериал</label>
+          <label><input type="checkbox" id="tt_partner"> Чужой бренд · платное партнёрство</label></div>
+        <div class="hint">Публикуя, ты принимаешь <a href="https://www.tiktok.com/legal/page/global/music-usage-confirmation/en" target="_blank" rel="noopener">условия использования музыки TikTok</a><span id="ttPolicy" hidden> и <a href="https://www.tiktok.com/legal/page/global/bc-policy/en" target="_blank" rel="noopener">правила брендированного контента</a></span>. Обработка может занять несколько минут.</div>
+      </div>
+    </section>
     <section id="pinTarget" class="blk" hidden>
       <div class="lbl">Pinterest · ${pinLive?"Публикация":"Тестовый режим"}</div>
       <label class="f" for="pinProfile">Профиль</label>
@@ -2008,21 +2023,69 @@ async function postForm(draft=null){
   pinProfile.onchange=()=>{updateBoards();renderPreview();upd()};
   pinBoard.onchange=()=>upd();
   const uploading = () => F.files.some(f=>!f.token && !f.error);
-  const plats = () => [...F.platforms].filter(p => sup()[p] && !blockReason(p)).sort((a,b)=>d.order.indexOf(a)-d.order.indexOf(b));
+  const plats = () => [...F.platforms].filter(p => mode(p)).sort((a,b)=>d.order.indexOf(a)-d.order.indexOf(b));
+  const ttPanel=$("#ttTarget"), privacy=$("#ttPrivacy"), ttCheck=$("#ttCheck");
+  let creators=[],checking=false,ttError="";
+  const ttSelected=()=>plats().includes("tt")&&direct("tt");
+  function ttChoice(){
+    const c={accounts:creators.map(a=>a.id),privacy:privacy.value};
+    for(const k of ["comment","duet","stitch","brand","partner"]){
+      const el=$("#tt_"+k);
+      c[k]=el.checked&&!el.disabled&&(!["brand","partner"].includes(k)||$("#ttAd").checked);
+    }
+    return c;
+  }
+  function ttProblem(){
+    if(!ttSelected())return "";
+    if(ttError)return "Проверь доступ TikTok";
+    if(!creators.length)return "Проверяю TikTok…";
+    const c=ttChoice();
+    if(!c.privacy)return "Выбери аудиторию TikTok";
+    if($("#ttAd").checked&&!c.brand&&!c.partner)return "Выбери тип продвижения";
+    if(c.partner&&!["PUBLIC_TO_EVERYONE","MUTUAL_FOLLOW_FRIENDS"].includes(c.privacy))return "Для партнёрства выбери всех или друзей";
+    if(F.ptype==="video"&&creators.some(a=>a.max_video_post_duration_sec&&F.meta.duration>a.max_video_post_duration_sec))return "Слишком длинное видео для TikTok";
+    return "";
+  }
+  async function updateTT(){
+    ttPanel.hidden=!ttSelected();
+    if(ttPanel.hidden)return;
+    for(const k of ["duet","stitch"])$("#tt_"+k).parentElement.hidden=F.ptype!=="video";
+    if(checking||creators.length||ttError)return;
+    checking=true;ttCheck.textContent="Проверяю разрешения…";
+    try{
+      const r=await api("/api/post/tiktok");
+      if(!ttPanel.isConnected)return;
+      creators=r.creators;
+      const labels={PUBLIC_TO_EVERYONE:"Все · публично",MUTUAL_FOLLOW_FRIENDS:"Друзья",FOLLOWER_OF_CREATOR:"Подписчики",SELF_ONLY:"Только я"};
+      const choices=creators[0].privacy_level_options.filter(v=>creators.every(a=>a.privacy_level_options.includes(v)));
+      if(!choices.length)throw Error("У аккаунтов нет общей аудитории");
+      privacy.replaceChildren(new Option("Выбери аудиторию",""),...choices.map(v=>new Option(labels[v]||v,v)));
+      for(const k of ["comment","duet","stitch"])$("#tt_"+k).disabled=creators.some(a=>a[k+"_disabled"]);
+      ttCheck.textContent=creators.map(a=>(a.creator_nickname||a.name)+(a.max_video_post_duration_sec?" · видео до "+a.max_video_post_duration_sec+" с":"")).join(", ")+(choices.includes("PUBLIC_TO_EVERYONE")?"":" · TikTok не разрешил публичную публикацию");
+      $("#ttFields").hidden=false;
+    }catch(e){
+      if(!ttPanel.isConnected)return;
+      creators=[];ttError=e.message;ttCheck.textContent=ttError+" ";
+      const retry=document.createElement("button");retry.className="btn small ghost";retry.textContent="Проверить снова";
+      retry.onclick=()=>{ttError="";updateTT();upd()};ttCheck.append(retry);
+    }finally{checking=false;if(ttPanel.isConnected)upd()}
+  }
+  ttPanel.onchange=()=>{$("#ttBrands").hidden=!$("#ttAd").checked;$("#ttPolicy").hidden=!ttChoice().partner;upd()};
+  $("#manualMode").onchange=()=>{F.platforms=new Set([...F.platforms].filter(direct));renderPlats();refreshCaps();renderPreview();upd()};
   const upd = () => {
     const b = $("#fgo"), hasText = $("#ftitle").value.trim() || $("#ftext").value.trim();
     const needMedia = F.ptype !== "text" && !F.files.some(f=>f.token);
     const needPin=plats().includes("pn")&&d.auto.pn&&(!pinProfile.value||!pinBoard.value);
-    b.disabled = needPin || needMedia || F.files.some(f=>f.error) || uploading() || !plats().length || !hasText;
-    b.textContent = needPin ? "Выбери профиль и доску Pinterest" : uploading() ? "Файлы загружаются…" : needMedia ? LABEL[F.ptype].replace(/^\S+ /,"Сначала ").toLowerCase().replace(/^с/,"С")
-      : !plats().length ? "Выбери соцсети" : !hasText ? "Напиши заголовок или текст" : (S.when==="later" ? "Запланировать" : "Опубликовать");
+    b.disabled = !!ttProblem() || needPin || needMedia || F.files.some(f=>f.error) || uploading() || !plats().length || !hasText;
+    b.textContent = ttProblem() || (needPin ? "Выбери профиль и доску Pinterest" : uploading() ? "Файлы загружаются…" : needMedia ? LABEL[F.ptype].replace(/^\S+ /,"Сначала ").toLowerCase().replace(/^с/,"С")
+      : !plats().length ? "Выбери соцсети" : !hasText ? "Напиши заголовок или текст" : (S.when==="later" ? "Запланировать" : plats().some(k=>!direct(k))?"Подготовить и отправить":"Опубликовать"));
   };
   const renderPlats = () => {
-    const selected=plats();
+    const selected=plats();updateTT();
     $("#pinTarget").hidden=!(selected.includes("pn")&&d.auto.pn);
-    $("#fsummary").textContent=selected.length ? "Выбрано ("+selected.length+") · "+selected.map(k=>PUB[k]).join(", ") : "Соцсети не выбраны";
+    $("#fsummary").textContent=selected.length ? "Выбрано ("+selected.length+") · "+selected.map(k=>PUB[k]+(direct(k)?"":" (вручную)")).join(", ") : "Соцсети не выбраны";
     $("#fplats").innerHTML = d.order.map(k => { const m = mode(k), br = blockReason(k);
-      const why = br ? "🔞 " + br : "не поддерживает " + d.ptypes[F.ptype].toLowerCase();
+      const why = br ? "🔞 " + br : sup()[k]?unavailable(k):"не поддерживает " + d.ptypes[F.ptype].toLowerCase();
       return `<button class="ptog ${m && F.platforms.has(k)?"on":""} ${m?"":"off"}" aria-pressed="${selected.includes(k)}" data-pt="${k}" ${m?"":"disabled"} title="${esc(m && F.adult && d.adult[k] ? d.adult[k] : "")}"><b>${pic(k,"sm")}${PUB[k]}</b><span>${m ? m + (note(k)?` · ${note(k)}`:"") + (F.adult && d.adult[k] ? " · 🔞 с меткой" : "") : esc(why)}</span></button>`; }).join("");
     $("#fsource").style.display = F.platforms.has("e6") && mode("e6") ? "" : "none";
     sh.querySelectorAll("[data-pt]").forEach(b=>b.onclick=()=>{ const k=b.dataset.pt; F.platforms.has(k)?F.platforms.delete(k):F.platforms.add(k); renderPlats(); refreshCaps(); renderPreview(); upd(); });
@@ -2111,7 +2174,7 @@ async function postForm(draft=null){
       if(F.ptype==="document")continue;
       if (item.isVideo){ const vid = document.createElement("video"); vid.preload="metadata"; vid.src=item.url;
         vid.onloadedmetadata = () => { if(!F.files.includes(item)||!field.isConnected)return; item.width=vid.videoWidth; item.height=vid.videoHeight; item.duration=vid.duration;
-          if (F.ptype==="video"){ F.meta={duration:vid.duration}; setKind((restored&&draft.kind)||(vid.duration<=180 && vid.videoHeight>=vid.videoWidth ? "short" : "long"));
+          if (F.ptype==="video"){ F.meta={duration:vid.duration};upd(); setKind((restored&&draft.kind)||(vid.duration<=180 && vid.videoHeight>=vid.videoWidth ? "short" : "long"));
             $("#droptxt").textContent = `${fmtDur(vid.duration)} · ${(f.size/1048576).toFixed(0)} МБ — заменить`; } renderPreview(); }; }
       else { const im = new Image(); im.onload = () => { if(!F.files.includes(item)||!field.isConnected)return; item.width=im.naturalWidth; item.height=im.naturalHeight; renderPreview(); }; im.src = item.url; }
     }
@@ -2169,11 +2232,12 @@ async function postForm(draft=null){
   }
   $("#fgo").onclick = async () => {
     if(lost&&!confirm("Некоторые вложения не сохранены в черновике. Опубликовать текущий набор файлов?"))return;
+    if(ttProblem())return toast(ttProblem());
     if(S.when==="later"&&!(new Date($("#fat").value).getTime()>Date.now()+30000)){
       $("#ferr").textContent="Укажи будущее время или выбери «Сейчас»";return;
     }
     $("#fgo").disabled = true; $("#ferr").textContent = "";
-    const body = {pn_account:pinProfile.value,pn_board:pinBoard.value,ptype:F.ptype, files:F.files.filter(f=>f.token).map(f=>({token:f.token, name:f.name, width:f.width, height:f.height})),
+    const body = {direct_only:plats().every(direct),tt_options:ttSelected()?ttChoice():null,pn_account:pinProfile.value,pn_board:pinBoard.value,ptype:F.ptype, files:F.files.filter(f=>f.token).map(f=>({token:f.token, name:f.name, width:f.width, height:f.height})),
       title:$("#ftitle").value, text:$("#ftext").value, keyword:$("#fkw").value, platforms:plats().filter(p=>mode(p)), kind:F.kind, duration:F.meta.duration,
       adult:F.adult, tags:$("#ftags").value, source:$("#fsource").value};
     if (S.when==="later") body.publish_at = Math.floor(new Date($("#fat").value).getTime()/1000);
@@ -2188,7 +2252,7 @@ async function postForm(draft=null){
     if(starting||sent||!field.isConnected||!sh.classList.contains("open"))return;
     const values=Object.fromEntries(["ftitle","ftext","fkw","ftags","fsource","fat","pinProfile","pinBoard"].map(id=>[id,$("#"+id).value]));
     const files=F.files.map(f=>({key:f.key,name:f.name}));
-    const entry={id:draftId,time:Date.now(),values,files,ptype:F.ptype,kind:F.kind,adult:F.adult,when:S.when,platforms:[...F.platforms],prevTab:F.prevTab,
+    const entry={manualMode:$("#manualMode").checked,id:draftId,time:Date.now(),values,files,ptype:F.ptype,kind:F.kind,adult:F.adult,when:S.when,platforms:[...F.platforms],prevTab:F.prevTab,
       captions:Object.fromEntries(Object.entries(F.captions||{}).filter(([,c])=>c._edited))};
     try{
       localStorage.setItem(draftId,JSON.stringify(entry));
@@ -2228,6 +2292,7 @@ async function postForm(draft=null){
   for(const event of ["input","change","click"])sh.addEventListener(event,changed);
   formatBar($("#ftext"),"");
   if(draft){
+    $("#manualMode").checked=!!draft.manualMode;
     F.platforms=new Set(draft.platforms.filter(k=>d.order.includes(k)));
     F.captions=draft.captions;
     F.prevTab=draft.prevTab;
@@ -2301,6 +2366,7 @@ function pvAva(name, cls=""){ return `<span class="pv-ava ${cls}">${esc((name||"
 function pvRender(p, o){
   const {cap, files, ptype, kind, acc} = o;
   const text = p==="tg"?pvPlain(cap.text||""):(cap.text||""), title = cap.title || o.title || "";
+  const fullText=title&&text.split("\n")[0].trim()!==title.trim()?[title,text].filter(Boolean).join("\n\n"):text;
   const vertical = ptype==="video" ? kind!=="long" : files[0] && files[0].height > files[0].width;
   const count = (n, lim, label) => `<div class="pv-count ${n>lim?"over":""}">${n} / ${lim}${n>lim?` — ${label}`:""}</div>`;
   if (p === "tg"){
@@ -2321,7 +2387,7 @@ function pvRender(p, o){
   if (p === "tt"){
     return `<div class="pv pv-tt">${pvMedia(files.slice(0,1), "fill")}${files.length>1?`<div class="pv-tt-badge">1/${files.length}</div>`:""}
       <div class="pv-tt-side"><span>${pvAva(acc)}</span><span>♥<small>0</small></span><span>💬<small>0</small></span><span>↗<small>0</small></span></div>
-      <div class="pv-tt-cap"><b>@${esc(acc)}</b><div>${pvClip(text, 90)}</div></div></div>`;
+      <div class="pv-tt-cap"><b>@${esc(acc)}</b><div>${pvClip(fullText, 90)}</div></div></div>`;
   }
   if (p === "yt"){
     if (ptype==="video" && kind!=="long") return `<div class="pv pv-tt pv-ys">${pvMedia(files.slice(0,1), "fill")}
@@ -2336,7 +2402,7 @@ function pvRender(p, o){
   }
   if (p === "vk"){
     return `<div class="pv pv-card"><div class="pv-row">${pvAva(acc)}<div><b>${esc(acc)}</b><div class="pv-sub">только что</div></div><span class="spacer"></span>⋯</div>
-      <div class="pv-body">${ptype==="video"&&title?`<b>${esc(title)}</b><br>`:""}${pvClip(text, 280)}</div>${pvMedia(files, vertical?"r45":"r169", 10)}
+      <div class="pv-body">${pvClip(fullText, 280)}</div>${pvMedia(files, vertical?"r45":"r169", 10)}
       <div class="pv-row pv-icons">♡ 0 <span>💬 0</span> <span>↪ 0</span><span class="spacer"></span><span class="pv-sub">👁 1</span></div></div>`;
   }
   if (p === "x"){
@@ -2432,6 +2498,7 @@ function targetCard(t, p){
       <span class="pill ${ST_CLS[t.status]||""}">${esc(t.status_name)}</span></div>
     ${t.error?`<div class="mt8" style="color:${t.status==="done"?"var(--ink2)":"var(--bad)"};font-size:13px">${esc(t.error)}</div>`:""}
     ${p.adult && manual && (S.pubmeta||{}).adult && S.pubmeta.adult[t.platform] ? `<div class="mt8" style="font-size:13px">🔞 ${esc(S.pubmeta.adult[t.platform])}</div>` : ""}
+    ${t.status==="limited"&&t.url?`<a class="btn small ghost" href="${esc(t.url)}" target="_blank" rel="noopener">Открыть в соцсети</a>`:""}
     ${t.status==="done"?`<div class="row mt8 wrap">${t.editable&&!(t.legacy_long&&p.ptype!=="text")?`<button class="btn small" data-edit-post="${t.id}">Редактировать текст</button>`:`<span class="muted">Правки в самой соцсети</span>`}${t.url?`<a class="btn small ghost" href="${esc(t.url)}" target="_blank" rel="noopener">Открыть</a>`:""}<span class="muted" style="font-size:13px">${t.views!=null&&t.views?`${fmt(t.views)} просмотров`:""}${S.meta.ws_main?`${t.views?" · ":""}${fmt(t.people)} в бота`:""}</span></div>`:""}
     ${manual?`<div class="row mt8">
         ${what && p.media.length ? p.media.map((m,i)=>`<a class="btn small" href="${esc(m.url)}?dl=1" download>⬇ ${what}${p.media.length>1?" "+(i+1):""}</a>`).join("") : ""}
@@ -2687,8 +2754,8 @@ function oauthBlock(k, soc){
     ${d.shared && !n ? `<div class="s mt8" style="font-size:13px"><span class="pill acc">приложение автора — просто нажми «Войти»${k==="tt"?" (автор должен добавить твой TikTok в Target users)":" (автор должен добавить твой Instagram в тестеры)"}</span></div>` : ""}
     <div class="row mt12"><button class="btn" data-oa-go="${k}">${n ? "+ Добавить аккаунт "+c.name : "Войти через "+c.name}</button>${S.meta.ws_main?"":`<button class="btn ghost" data-send-login="${c.plat}">Отправить ссылку для входа в Telegram</button>`}</div>
     ${n ? `<div class="muted" style="font-size:12.5px;margin-top:6px">Второй аккаунт: на странице ${c.name} выйди из текущего или нажми «Сменить аккаунт» и войди другим. Тот же аккаунт второй раз не добавится — просто обновится вход.</div>` : ""}
-    ${k==="tt" ? `<div class="accbar mt12" style="margin-bottom:0"><div class="main"><b>${(d.accounts||[]).some(a=>a.can_publish)?"✅ CRM публикует в TikTok сама":"Публикация в TikTok"}</b>
-        <div class="s">В приложении TikTok (developers.tiktok.com) добавь продукт <b>Content Posting API</b>, включи <b>Direct Post</b> и скоупы <b>video.publish</b> и <b>video.upload</b>. Потом отметь галочку и нажми «Войти через TikTok» ещё раз. Пока TikTok не провёл аудит приложения, ролики приходят тебе в TikTok во «Входящие» — остаётся нажать «Опубликовать» в телефоне. Для фото-постов в Content Posting API → «URL properties» подтверди домен CRM.</div></div>
+    ${k==="tt" ? `<div class="accbar mt12" style="margin-bottom:0"><div class="main"><b>${(d.accounts||[]).some(a=>a.can_publish)?"TikTok · доступ video.publish получен":"Публикация в TikTok"}</b>
+        <div class="s">Для ленты нужны Content Posting API → Direct Post, право <b>video.publish</b> и аудит TikTok для публичного доступа. После одобрения включи разрешение и войди заново. Для фото подтверди домен CRM в URL properties. Загрузка в «Входящие» отключена.</div></div>
         <label class="row" style="gap:8px;font-size:13.5px;flex:none"><input type="checkbox" id="ttpub" ${d.publish?"checked":""} ${d.shared?"disabled":""}> Content Posting API включён</label></div>` : ""}
     ${k==="tt" ? `<div class="accbar mt12" style="margin-bottom:0"><div class="main"><b>Подписчики TikTok</b>
         <div class="s">Число подписчиков TikTok отдаёт только по праву <b>user.info.stats</b>. В приложении TikTok: <b>Scopes</b> → «Add scopes» → <b>user.info.stats</b> → Save (в том же режиме Sandbox/Production, откуда ключи). Потом отметь галочку и нажми «Войти через TikTok» ещё раз — подписчики появятся в аналитике и воронке.</div></div>

@@ -129,6 +129,8 @@ def build_captions(title: str, text: str, keyword: str, codes: dict, with_bot: b
     with_bot=False — CRM друга (своего бота нет): подписи без ссылок и призывов в бота."""
     text = (text or "").strip()
     head = (title or text.split("\n")[0])
+    from .posting import with_title
+    combined = with_title(title, text)
     out = {}
     if not with_bot:
         for p in codes:
@@ -138,9 +140,13 @@ def build_captions(title: str, text: str, keyword: str, codes: dict, with_bot: b
                 out[p] = {"title": head[:200], "text": text}
             else:
                 out[p] = {"text": text or head}
-            if p == "vk" or (p == "yt" and ptype == "video"):
+            if p in ("tt", "vk"):
+                out[p] = {"title": title, "text": text}
+            if p in ("ig", "x", "bs"):
+                out[p]["text"] = combined
+            if p == "yt" and ptype == "video":
                 out[p]["title"] = head[:100 if p == "yt" else 128]
-            _extra(out, p, title, text, head, "", tags)
+            _extra(out, p, title, combined if p == "bs" else text, head, "", tags)
         return out
     kw = (keyword or "").strip().upper()
     gift_kw = (f"🎁 Напиши боту слово «{kw}» — пришлю подарок. Бот — по ссылке в профиле." if kw
@@ -150,18 +156,20 @@ def build_captions(title: str, text: str, keyword: str, codes: dict, with_bot: b
         if p == "yt":
             out[p] = ({"title": head[:100], "text": f"🎁 Забери подарок: {link}\n\n{text}".strip()} if ptype == "video"
                       else {"text": f"{text}\n\n🎁 Подарок: {link}".strip()})
-        elif p in ("tt", "ig"):
-            out[p] = {"text": f"{text}\n\n{gift_kw}".strip()[:2200]}
+        elif p == "tt":
+            out[p] = {"title": title, "text": text}
+        elif p == "ig":
+            out[p] = {"text": f"{combined}\n\n{gift_kw}".strip()}
         elif p == "vk":
-            out[p] = {"title": head[:128], "text": f"{text}\n\n🎁 Подарок: {link}".strip()}
+            out[p] = {"title": title, "text": f"{text}\n\n🎁 Подарок: {link}".strip()}
         elif p == "tg":
             out[p] = {"text": (f"<b>{_h(title)}</b>\n\n" if title else "") + _h(text)}
         elif p == "x":
-            out[p] = {"text": f"{text or head}\n\n🎁 {link}".strip()}
+            out[p] = {"text": f"{combined}\n\n🎁 {link}".strip()}
         elif p == "pt":
             out[p] = {"title": head[:200], "text": f"{text}\n\n🎁 Подарок: {link}".strip()}
         else:
-            _extra(out, p, title, text, head, link, tags)
+            _extra(out, p, title, combined if p == "bs" else text, head, link, tags)
     return out
 
 
@@ -290,6 +298,38 @@ async def create_post(db, data: dict) -> int:
             pn_board = str(boards[0]["id"])
         if not pn_board or not any(str(b["id"]) == pn_board for b in boards):
             raise ValueError("Выбери доску этого профиля. Если досок нет, создай доску в Pinterest и обнови профиль")
+    from . import posting
+    direct = data.get("direct_only") is True
+    if direct:
+        blocked = [p for p in data.get("platforms", []) if p not in plats or not auto.get(p) or support(ptype).get(p) != "auto"]
+        if "pn" in plats and await dbm.get_setting(db, "pn_standard") != "1":
+            blocked.append("pn")
+        if "tg" in plats and any(f["size"] > (TG_PHOTO_MAX if ptype == "image" else TG_MAX) for f in files):
+            blocked.append("tg")
+        if blocked:
+            raise ValueError("Прямая отправка недоступна: " + ", ".join(PLATFORMS.get(p, {}).get("name", p) for p in blocked))
+    choice = data.get("tt_options") or {}
+    if "tt" in plats and auto.get("tt"):
+        ids = [a["id"] for a in await social.publish_accounts(db, "tt") if posting.can_publish(a)]
+        if not choice.get("privacy") or sorted(choice.get("accounts") or []) != sorted(ids):
+            raise ValueError("TikTok: обнови редактор и выбери аудиторию для текущих профилей")
+    preview = build_captions(title, text, kw, make_codes(plats,ptype,short,1),
+                             not await dbm.get_setting(db, "ws_owner", ""),ptype,tags)
+    for key in ("tt", "vk", "ig", "yt"):
+        if key not in plats:
+            continue
+        cap = {**preview[key], **((data.get("captions") or {}).get(key) or {})}
+        name, body = str(cap.get("title") or ""), str(cap.get("text") or "")
+        merged = posting.with_title(name, body)
+        if key == "tt" and ((ptype == "video" and len(merged) > 2200) or
+                            (ptype == "image" and (len(name) > 90 or len(body) > 4000))):
+            raise ValueError("TikTok: видео — 2200 символов вместе с названием, фото — название 90 и описание 4000")
+        if key == "vk" and (len(merged) > 15000 or (ptype == "video" and len(body) > 5000)):
+            raise ValueError("Сократи текст VK до 15 000 символов, описание видео до 5000")
+        if key == "ig" and len(body) > 2200:
+            raise ValueError("Сократи подпись Instagram до 2200 символов")
+        if key == "yt" and ptype == "video" and (len(name) > 100 or len(body.encode()) > 5000):
+            raise ValueError("YouTube: максимум 100 символов в названии и 5000 байт в описании")
     if "tg" in plats:
         preview = build_captions(title, text, kw, {"tg": ""}, False, ptype, tags)
         override = (data.get("captions") or {}).get("tg") or {}
@@ -319,7 +359,13 @@ async def create_post(db, data: dict) -> int:
             if with_bot and old and re.fullmatch(r"[a-zA-Z0-9_]+_p\d+", old):
                 caps[p]["text"] = re.sub(re.escape(bot_link(old)) + r"(?![\w-])",
                                          lambda _: bot_link(codes[p]), caps[p]["text"])
+    if "tt" in caps and auto.get("tt"):
+        caps["tt"]["tt_options"] = choice
     for p in plats:
+        if p == "vk":
+            caps[p]["wall_text"] = posting.with_title(caps[p].get("title",""), caps[p]["text"])
+        if direct:
+            caps[p]["direct_only"] = True
         mode = "auto" if support(ptype)[p] == "auto" and auto.get(p) else "manual"
         if p == "tg" and ptype in ("video", "gif", "document") and f0.get("size", 0) > TG_MAX:
             mode = "manual"     # больше 50 МБ бот отправить не может
@@ -375,12 +421,16 @@ async def _targets(db, pid: int) -> list:
     for r in await cur.fetchall():
         t = dict(r)
         t["caption"] = json.loads(t["caption"] or "{}")
+        if t["platform"] == "vk" and t["caption"].get("wall_text") is not None:
+            t["caption"]["text"] = t["caption"]["wall_text"]
         t["name"] = PLATFORMS[t["platform"]]["name"]
         t["status_name"] = STATUS_NAME.get(t["status"], t["status"])
         t["url"] = t["url"] or t.pop("c_url", None) or ""
         t["editable"] = editable(t)
         if t["platform"] == "tg" and t["editable"] and len(t["caption"].get("text", "")) > 1024:
             t["legacy_long"] = not json.loads(t.get("state") or "{}").get("caption_mode")
+        if t["status"] == "done" and any(a.get("limited") for a in json.loads(t.get("state") or "{}").get("accs", {}).values()):
+            t.update(status="limited", status_name="Видимость ограничена или не подтверждена")
         t.pop("state", None)
         cur2 = await db.execute("SELECT COUNT(*) FROM users WHERE source=?", (t["code"],))
         t["people"] = (await cur2.fetchone())[0]
@@ -410,7 +460,7 @@ async def edit_published(db, bot, tid, text, original):
         raise ValueError("Открой публикацию в соцсети для редактирования")
     t = dict(row)
     cap = json.loads(t["caption"])
-    if original != cap.get("text", ""):
+    if original != cap.get("wall_text", cap.get("text", "")):
         raise ValueError("Подпись уже изменилась. Открой пост заново")
     if not text.strip():
         raise ValueError("Введи текст")
@@ -461,6 +511,8 @@ async def edit_published(db, bot, tid, text, original):
                 raise ValueError(f"Не удалось изменить {acc['name']}. {why}. Обновлено профилей: {done}") from exc
             done += 1
     cap["text"] = text
+    if t["platform"] == "vk":
+        cap["wall_text"] = text
     await db.execute("UPDATE post_targets SET caption=?, updated_at=? WHERE id=? AND status='done'",
                      (json.dumps(cap, ensure_ascii=False), dbm.now(), tid))
     await db.commit()
@@ -602,6 +654,12 @@ async def _publish_multi(db, t: dict):
         raise RuntimeError(f"{PLATFORMS[t['platform']]['name']}: нет аккаунта с правом публикации — нажми «Разрешить публикацию» "
                            f"в Настройках → Соцсети")
     cap = json.loads(t["caption"] or "{}")
+    if t["platform"] == "tt" and cap.get("tt_options"):
+        ids = cap["tt_options"]["accounts"]
+        if sorted(ids) != sorted(a["id"] for a in accs):
+            raise RuntimeError("TikTok: изменился список профилей. Проверь адресатов")
+    if t["platform"] == "pn" and cap.get("direct_only") and s.get("pn_standard") != "1":
+        raise RuntimeError("Pinterest: нет доступа Standard")
     t.update(cap=cap, cap_text=cap.get("text", ""), tags=cap.get("tags") or t.get("tags") or "")
     res, waiting, errs = state.setdefault("accs", {}), False, []
     for a in accs:
@@ -620,7 +678,7 @@ async def _publish_multi(db, t: dict):
             else:
                 r = await networks.e6_publish(db, a, t, st, px)
         except posting.NeedManual as e:
-            st["error"], st["manual"] = str(e), True
+            st["error"], st["manual"] = str(e), not cap.get("direct_only")
             continue
         except (atproto.BskyError, networks.NetError, posting.PostError) as e:
             st["error"] = str(e)
@@ -632,7 +690,7 @@ async def _publish_multi(db, t: dict):
         if r.get("wait"):
             waiting = True
         else:
-            st.update(draft=r.get("draft", False), url=r["url"], ext=r["ext"], note=r.get("note", ""), name=a["name"], acc=a["id"])
+            st.update(limited=r.get("limited", False), draft=r.get("draft", False), url=r["url"], ext=r["ext"], note=r.get("note", ""), name=a["name"], acc=a["id"])
     await db.execute("UPDATE post_targets SET state=?, updated_at=? WHERE id=?", (json.dumps(state, ensure_ascii=False), dbm.now(), t["id"]))
     if waiting:
         await db.execute("UPDATE post_targets SET status='processing' WHERE id=?", (t["id"],))
