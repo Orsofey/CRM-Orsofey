@@ -130,3 +130,22 @@ class MediaTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(run.await_args.kwargs["recent"])
             self.assertEqual(await social.sync_all(c,http=AsyncMock()),{})
             self.assertEqual(len(await social.sync_all(c,http=AsyncMock(),force=True)),5)
+
+    async def test_vk_document(self):
+        acc = {"ext":"-25","data":{"vk_access":"fake"}}
+        t = {"ptype":"document","flist":[{"name":"guide.pdf"}],"cap":{"text":"Guide"}}
+        replies = [{"upload_url":"upload"},{"doc":{"id":7,"owner_id":-25}},{"post_id":98}]
+        with patch.object(posting,"_vk",side_effect=replies) as vk, patch.object(posting,"_vk_upload",return_value={"file":"ref"}):
+            await posting.vk_publish(self.conn,acc,t,{},{})
+            self.assertEqual(vk.await_args.kwargs["attachments"],"doc-25_7")
+            self.assertEqual(vk.await_args_list[1].kwargs["title"],"guide.pdf")
+
+    async def test_tg_document(self):
+        from types import SimpleNamespace
+        bot = AsyncMock()
+        bot.send_document.return_value = SimpleNamespace(chat=SimpleNamespace(id=-10022,username="example"),message_id=7)
+        with patch.object(publish,"channel_for_posts",return_value="@example"):
+            await publish._publish_tg(self.conn,bot,{"id":1,"caption":"{}","flist":[{"name":"file.pdf","path":"test"}],
+                                                     "ptype":"document","code":"tg_p2"})
+        bot.send_document.assert_awaited_once()
+        bot.send_video.assert_not_awaited()
