@@ -88,6 +88,8 @@ def _chunk(path: str, start: int, n: int) -> bytes:
 
 def _mime(f: dict, ptype: str) -> str:
     n = (f.get("name") or f.get("path") or "").lower()
+    if ptype == "document":
+        return "application/octet-stream"
     if n.endswith(".gif"):
         return "image/gif"
     if n.endswith(".png"):
@@ -508,12 +510,12 @@ async def vk_publish(db, acc: dict, t: dict, st: dict, s: dict, proxy=None) -> d
             # Save the attachment before posting to the wall on the next worker tick.
             return {"wait": True}
     attach = ["video" + st["video"]] if t["ptype"] == "video" else []
-    if t["ptype"] in ("image", "gif"):
+    if t["ptype"] in ("image", "gif", "document"):
         for f in t["flist"][:10]:
-            if t["ptype"] == "gif":
+            if t["ptype"] in ("gif", "document"):
                 srv = await _vk("docs.getWallUploadServer", tok, proxy, **gp)
-                up = await _vk_upload(srv["upload_url"], "file", f, "gif", proxy)
-                doc = await _vk("docs.save", tok, proxy, file=up["file"], title=title or "GIF")
+                up = await _vk_upload(srv["upload_url"], "file", f, t["ptype"], proxy)
+                doc = await _vk("docs.save", tok, proxy, file=up["file"], title=(f["name"] if t["ptype"] == "document" else title or "GIF"))
                 dd = doc.get("doc") if isinstance(doc, dict) else (doc[0] if doc else {})
                 attach.append(f"doc{dd['owner_id']}_{dd['id']}")
             else:
