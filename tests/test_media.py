@@ -172,3 +172,38 @@ class MediaTests(unittest.IsolatedAsyncioTestCase):
                 pid = await publish.create_post(c,dict(data,pn_board="5"))
                 post = await publish.get_post(c,pid)
                 self.assertEqual((post["pn_account"],post["pn_board"]),(5,"5"))
+
+    async def test_edit_published_telegram(self):
+        c = self.conn
+        await c.execute("INSERT INTO posts(id,ptype) VALUES(1,'image')")
+        await c.execute("INSERT INTO post_targets(id,post_id,platform,status,mode,ext_id,caption) "
+                        "VALUES(1,1,'tg','done','auto','tg:-1002_7',?)", (json.dumps({"text":"old"}),))
+        bot = AsyncMock()
+        await publish.edit_published(c,bot,1,"<i>new</i>","old")
+        bot.edit_message_caption.assert_awaited_once_with(chat_id=-1002,message_id=7,caption="<i>new</i>",parse_mode="HTML")
+        with self.assertRaises(ValueError):
+            await publish.edit_published(c,bot,1,"stale","old")
+        await c.execute("UPDATE post_targets SET state=?", (json.dumps({"text_message_id":8,"caption_mode":True}),))
+        bot.edit_message_text.side_effect = RuntimeError("fail")
+        with self.assertRaises(ValueError):
+            await publish.edit_published(c,bot,1,"more","<i>new</i>")
+        self.assertEqual(bot.edit_message_text.await_args.kwargs["message_id"], 8)
+        self.assertEqual((await publish.get_post(c,1))["targets"][0]["caption"]["text"], "<i>new</i>")
+
+    async def test_edit_wall_preserves_attachments(self):
+        post = {"owner_id":-50,"id":1,"attachments":[{"type":"photo","photo":{"owner_id":-50,"id":2}}]}
+        with patch.object(posting,"vk_token",return_value="test"), patch.object(posting,"_vk",side_effect=[{"items":[post]},1]) as vk:
+            await posting.edit_wall(self.conn,{"ext":"-50"},{"ext":"vk:-50_1"},{},None,"new")
+            vk.assert_awaited_with("wall.edit","test",None,owner_id=-50,post_id=1,message="new",attachments="photo-50_2")
+
+    async def test_telegram_length_checked_before_insert(self):
+        with self.assertRaisesRegex(ValueError,"4096"):
+            await publish.create_post(self.conn,{"ptype":"text","platforms":["tg"],"text":"x"*4097})
+        self.assertEqual((await (await self.conn.execute("SELECT COUNT(*) FROM posts")).fetchone())[0],0)
+
+    async def test_draft_uses_final_tracking_code(self):
+        pid = await publish.create_post(self.conn, {
+            "ptype": "text", "platforms": ["vk"], "text": "Hello",
+            "captions": {"vk": {"text": "Draft " + publish.bot_link("vk_p99"), "previewCode": "vk_p99"}}})
+        target = (await publish.get_post(self.conn,pid))["targets"][0]
+        self.assertEqual(target["caption"]["text"], "Draft " + publish.bot_link(target["code"]))
