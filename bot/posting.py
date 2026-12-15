@@ -2,7 +2,7 @@
 
 Каждая соцсеть подключается для публикации один раз («Разрешить публикацию» в Настройках):
   YouTube — вход через Google (OAuth, право youtube.upload). Видео и шортсы. Посты «Сообщества» API не публикует.
-  TikTok  — тот же вход TikTok, но с правами Content Posting API (video.publish / video.upload). Видео и фото-посты.
+  TikTok  — тот же вход TikTok, но с правами Content Posting API (video.publish). Видео и фото-посты.
   VK      — вход через VK ID (права wall, photos, video, docs). Посты, фото, GIF; видео — если VK выдал приложению право video.
   X       — вход через X (OAuth 2.0: tweet.write, media.write). Текст, фото, GIF, видео.
   Fur Affinity — API нет; загрузка как из браузера по cookie аккаунта (то же делают PostyBirb и аналоги).
@@ -66,7 +66,7 @@ def can_publish(acc: dict) -> bool:
         return bool(d.get("g_refresh") or d.get("g_access"))
     if k == "tt":
         sc = d.get("scope") or ""
-        return bool(d.get("access")) and ("video.publish" in sc or "video.upload" in sc)
+        return bool(d.get("access")) and "video.publish" in re.split(r"[,\s]+", sc)
     if k == "vk":
         return bool(d.get("vk_access"))
     if k == "x":
@@ -194,7 +194,7 @@ async def yt_publish(db, acc: dict, t: dict, st: dict, s: dict, proxy=None) -> d
         title += " #Shorts"
     tags = [x for x in re.split(r"[,\s]+", (cap.get("tags") or t.get("tags") or "").replace("#", "")) if x][:30]
     if not st.get("session"):
-        meta = {"snippet": {"title": title, "description": re.sub(r"[<>]", "", plain(cap.get("text", "")))[:4900], "tags": tags,
+        meta = {"snippet": {"title": title, "description": re.sub(r"[<>]", "", cap.get("text", "")), "tags": tags,
                             "categoryId": "22"},
                 "status": {"privacyStatus": "public", "selfDeclaredMadeForKids": False}}
         r = await net.request("POST", YT_UPLOAD, params={"uploadType": "resumable", "part": "snippet,status"}, json=meta, proxy=proxy,
@@ -233,17 +233,17 @@ def _yt_done(st: dict, r: net.Resp) -> dict:
     if not vid:
         raise PostError("YouTube не вернул ролик — проверь «Творческую студию»")
     note = ""
-    if (j.get("status") or {}).get("privacyStatus") == "private":
-        note = ("Google оставил ролик приватным: проект API не прошёл проверку YouTube. Открой ролик в Творческой студии и сделай "
+    if (j.get("status") or {}).get("privacyStatus") in ("private", "unlisted"):
+        note = ("YouTube ограничил доступ к ролику. Проверь статус аудита API. Открой ролик в Творческой студии и сделай "
                 "«Открытый доступ» или подай проект на аудит")
     st["video"] = vid
-    return {"url": f"https://youtu.be/{vid}", "ext": f"yt:{vid}", "note": note}
+    return {"url": f"https://youtu.be/{vid}", "ext": f"yt:{vid}", "note": note, "limited": bool(note)}
 
 
 # ================================================================== TikTok (Content Posting API)
 TT_API = "https://open.tiktokapis.com/v2/"
 TT_TOKEN = TT_API + "oauth/token/"
-TT_PUBLISH_SCOPES = "video.publish,video.upload"
+TT_PUBLISH_SCOPES = "video.publish"
 TT_ONE = 64 * 1024 * 1024           # до 64 МБ — одним куском
 TT_CHUNK = 10 * 1024 * 1024
 
@@ -256,6 +256,7 @@ def _tt_code(r: net.Resp) -> tuple[str, str]:
 
 def _tt_human(code: str, msg: str) -> str:
     return {
+        "unaudited_client_can_only_post_to_private_accounts": "TikTok не разрешил публичную публикацию. Нужен аудит Direct Post. Входящие не использовались.",
         "scope_not_authorized": "TikTok: при входе не дали право публиковать — нажми «Разрешить публикацию» и поставь галочки",
         "access_token_invalid": "TikTok: вход устарел — войди через TikTok ещё раз",
         "spam_risk_too_many_posts": "TikTok: на сегодня лимит публикаций этого аккаунта исчерпан",
@@ -290,40 +291,76 @@ async def tt_token(db, acc: dict, s: dict, proxy=None) -> str:
     return d["access"]
 
 
+async def tt_creator(db, acc, settings, proxy=None):
+    if not can_publish(acc):
+        raise PostError("TikTok: подключи Direct Post и войди заново с правом video.publish")
+    token = await tt_token(db, acc, settings, proxy)
+    r = await net.request("POST", TT_API + "post/publish/creator_info/query/",
+                          headers={"Authorization": "Bearer " + token}, json={}, proxy=proxy)
+    code, msg = _tt_code(r)
+    if code != "ok":
+        raise PostError(_tt_human(code, msg))
+    info = (r.json() or {}).get("data") or {}
+    if not info.get("privacy_level_options"):
+        raise PostError("TikTok не вернул доступную аудиторию. Проверь права Direct Post")
+    return {key: info.get(key) for key in ("creator_nickname", "creator_username", "privacy_level_options",
+            "comment_disabled", "duet_disabled", "stitch_disabled", "max_video_post_duration_sec")}
+
+
+def tt_options(info, choice, ptype, duration):
+    privacy = choice.get("privacy")
+    if privacy not in info["privacy_level_options"]:
+        raise PostError("TikTok: выбери доступную аудиторию в редакторе")
+    limit = info.get("max_video_post_duration_sec")
+    if ptype == "video" and limit and (not duration or duration > limit):
+        raise PostError(f"TikTok: проверь длительность, максимум {limit} сек.")
+    if choice.get("partner") and privacy not in ("PUBLIC_TO_EVERYONE", "MUTUAL_FOLLOW_FRIENDS"):
+        raise PostError("TikTok: для партнёрского контента выбери всех или друзей")
+    options = {"privacy_level": privacy, "brand_content_toggle": bool(choice.get("partner")),
+               "brand_organic_toggle": bool(choice.get("brand"))}
+    for key in (("comment", "duet", "stitch") if ptype == "video" else ("comment",)):
+        options["disable_" + key] = bool(info.get(key + "_disabled")) or not choice.get(key)
+    return options
+
+
+def with_title(title, text):
+    title, text = title.strip(), text.strip()
+    if not title or text.split("\n", 1)[0].strip() == title:
+        return text
+    return (title + "\n\n" + text).strip()
+
+
 async def tt_publish(db, acc: dict, t: dict, st: dict, s: dict, proxy=None) -> dict:
     from . import publish
-    tok = await tt_token(db, acc, s, proxy)
-    h = {"Authorization": "Bearer " + tok, "Content-Type": "application/json; charset=UTF-8"}
-    scope = acc["data"].get("scope") or ""
     cap = t["cap"]
-    text = plain(cap.get("text", ""))[:2100]
     if not st.get("publish_id"):
         if t["ptype"] not in ("video", "image"):
-            raise NeedManual("TikTok принимает только видео и фото")
-        privacy, direct = "SELF_ONLY", "video.publish" in scope
-        if direct:
-            r = await net.request("POST", TT_API + "post/publish/creator_info/query/", headers=h, json={}, proxy=proxy)
-            code, msg = _tt_code(r)
-            if code != "ok":
-                raise PostError(_tt_human(code, msg))
-            opts = ((r.json() or {}).get("data") or {}).get("privacy_level_options") or []
-            privacy = "PUBLIC_TO_EVERYONE" if "PUBLIC_TO_EVERYONE" in opts else (opts[0] if opts else "SELF_ONLY")
+            raise PostError("TikTok принимает только видео и фото")
+        choice = cap.get("tt_options") or {}
+        if acc["id"] not in choice.get("accounts", []):
+            raise PostError("TikTok: профиль изменился, заново выбери аудиторию в редакторе")
+        info = await tt_creator(db, acc, s, proxy)
+        options = tt_options(info, choice, t["ptype"], t.get("duration"))
+        privacy = options["privacy_level"]
+        st["username"] = info.get("creator_username")
+        text = cap.get("text", "")
+        title = cap.get("title", t.get("title") or "")
+        h = {"Authorization": "Bearer " + acc["data"]["access"], "Content-Type": "application/json"}
         if t["ptype"] == "image":
             if not cfg.public_url:
                 raise PostError("TikTok: для фото нужен PUBLIC_URL — TikTok сам скачивает картинки с сервера CRM")
             imgs = [publish.ig_jpeg(f) for f in t["flist"][:10]]          # TikTok берёт JPEG/WEBP
-            body = {"media_type": "PHOTO", "post_mode": "DIRECT_POST" if direct else "MEDIA_UPLOAD",
-                    "post_info": {"title": plain(cap.get("title") or "")[:90], "description": text[:4000], "privacy_level": privacy,
-                                  "disable_comment": False, "auto_add_music": True},
+            body = {"media_type": "PHOTO", "post_mode": "DIRECT_POST",
+                    "post_info": {**options, "title": title, "description": text, "auto_add_music": False},
                     "source_info": {"source": "PULL_FROM_URL", "photo_cover_index": 0, "photo_images": imgs}}
-            if not direct:
-                body["post_info"].pop("privacy_level")
             r = await net.request("POST", TT_API + "post/publish/content/init/", headers=h, json=body, proxy=proxy)
             code, msg = _tt_code(r)
             if code != "ok":
                 raise PostError(_tt_human(code, msg))
-            st.update(publish_id=((r.json() or {}).get("data") or {}).get("publish_id"), mode="direct" if direct else "inbox",
+            st.update(publish_id=((r.json() or {}).get("data") or {}).get("publish_id"), mode="direct", privacy=privacy,
                       started=dbm.now())
+            if not st["publish_id"]:
+                raise PostError("TikTok не подтвердил приём фото")
             return {"wait": True}
         f = t["flist"][0]
         size = _size(f)
@@ -332,25 +369,14 @@ async def tt_publish(db, acc: dict, t: dict, st: dict, s: dict, proxy=None) -> d
         else:
             chunk, count = TT_CHUNK, size // TT_CHUNK          # последний кусок забирает остаток
         src = {"source": "FILE_UPLOAD", "video_size": size, "chunk_size": chunk, "total_chunk_count": count}
-        mode = "direct"
-        if direct:
-            r = await net.request("POST", TT_API + "post/publish/video/init/", headers=h, proxy=proxy,
-                                  json={"post_info": {"title": text, "privacy_level": privacy, "disable_comment": False,
-                                                      "disable_duet": False, "disable_stitch": False}, "source_info": src})
-            code, msg = _tt_code(r)
-            if code == "unaudited_client_can_only_post_to_private_accounts" and "video.upload" in scope:
-                direct = False                                    # приложение без аудита → кладём в черновики TikTok
-            elif code != "ok":
-                raise PostError(_tt_human(code, msg))
-        if not direct:
-            mode = "inbox"
-            r = await net.request("POST", TT_API + "post/publish/inbox/video/init/", headers=h, json={"source_info": src}, proxy=proxy)
-            code, msg = _tt_code(r)
-            if code != "ok":
-                raise PostError(_tt_human(code, msg))
+        r = await net.request("POST", TT_API + "post/publish/video/init/", headers=h, proxy=proxy,
+                              json={"post_info": {**options, "title": with_title(title, text)}, "source_info": src})
+        code, msg = _tt_code(r)
+        if code != "ok":
+            raise PostError(_tt_human(code, msg))
         d = (r.json() or {}).get("data") or {}
         up = d.get("upload_url")
-        if not up:
+        if not up or not d.get("publish_id"):
             raise PostError("TikTok не дал адрес для загрузки — попробую позже")
         for i in range(count):
             a = i * chunk
@@ -359,8 +385,10 @@ async def tt_publish(db, acc: dict, t: dict, st: dict, s: dict, proxy=None) -> d
                                    headers={"Content-Type": _mime(f, "video"), "Content-Range": f"bytes {a}-{b}/{size}"})
             if rr.status >= 300:
                 raise PostError(f"TikTok не принял файл ({rr.status}) — нажми «Повторить»")
-        st.update(publish_id=d.get("publish_id"), mode=mode, started=dbm.now(), privacy=privacy)
+        st.update(publish_id=d.get("publish_id"), mode="direct", started=dbm.now(), privacy=privacy)
         return {"wait": True}
+    tok = await tt_token(db, acc, s, proxy)
+    h = {"Authorization": "Bearer " + tok}
     r = await net.request("POST", TT_API + "post/publish/status/fetch/", headers=h, json={"publish_id": st["publish_id"]}, proxy=proxy)
     code, msg = _tt_code(r)
     if code != "ok":
@@ -371,10 +399,17 @@ async def tt_publish(db, acc: dict, t: dict, st: dict, s: dict, proxy=None) -> d
     if status == "PUBLISH_COMPLETE":
         ids = d.get("publicaly_available_post_id") or d.get("publicly_available_post_id") or []
         pid = str(ids[0]) if ids else ""
-        note = "" if st.get("privacy", "PUBLIC_TO_EVERYONE") == "PUBLIC_TO_EVERYONE" else \
-            "TikTok опубликовал как «только я»: приложение ещё не прошло аудит TikTok"
-        url = f"https://www.tiktok.com/@{user}/video/{pid}" if pid and user else f"https://www.tiktok.com/@{user}" if user else ""
-        return {"url": url, "ext": f"tt:{pid or st['publish_id']}", "note": note}
+        note = ""
+        if st.get("privacy") == "PUBLIC_TO_EVERYONE" and not pid:
+            if dbm.now() - st.get("started", 0) < 2700:
+                return {"wait": True}
+            note = "TikTok обработал публикацию, видимость в ленте пока не подтверждена"
+        elif st.get("privacy") != "PUBLIC_TO_EVERYONE":
+            note = "Ограниченная аудитория TikTok"
+        kind = "photo" if t.get("ptype") == "image" else "video"
+        user = st.get("username") or user
+        url = f"https://www.tiktok.com/@{user}/{kind}/{pid}" if pid and user else f"https://www.tiktok.com/@{user}" if user else ""
+        return {"url": url, "ext": f"tt:{pid or st['publish_id']}", "note": note, "limited": bool(note)}
     if status == "SEND_TO_USER_INBOX":
         return {"draft": True, "url": f"https://www.tiktok.com/@{user}" if user else "", "ext": f"tt:{st['publish_id']}",
                 "note": "Ролик лежит в черновиках TikTok — открой приложение TikTok (уведомление «Входящие») и нажми «Опубликовать». "
@@ -520,8 +555,8 @@ async def vk_publish(db, acc: dict, t: dict, st: dict, s: dict, proxy=None) -> d
     gid = -owner if owner < 0 else None
     gp = {"group_id": gid} if gid else {}
     cap = t["cap"]
-    text = plain(cap.get("text", ""))
-    title = plain(cap.get("title") or t.get("title") or "")[:120]
+    text = cap.get("text", "").strip()
+    title = cap.get("title", t.get("title") or "").strip()
     if t["ptype"] == "video":
         if not st.get("video"):
             f = t["flist"][0]
@@ -547,7 +582,7 @@ async def vk_publish(db, acc: dict, t: dict, st: dict, s: dict, proxy=None) -> d
                 up = await _vk_upload(srv["upload_url"], "photo", f, "image", proxy)
                 ph = await _vk("photos.saveWallPhoto", tok, proxy, photo=up["photo"], server=up["server"], hash=up["hash"], **gp)
                 attach.append(f"photo{ph[0]['owner_id']}_{ph[0]['id']}")
-    params = {"owner_id": owner, "message": text[:15000],
+    params = {"owner_id": owner, "message": with_title(title, text),
               "guid": st.setdefault("guid", secrets.token_hex(12))}
     if gid:
         params["from_group"] = 1
