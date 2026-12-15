@@ -96,9 +96,19 @@ async def pn_sync(db, acc: dict, s: dict, proxy=None, max_pins: int = 200, with_
     if not u.ok:
         _pn_err(u)
     ua = u.json()
-    b = await net.request("GET", PN_API + "/boards", params={"page_size": 100}, headers=h, proxy=proxy)
-    if b.ok:
-        acc["data"]["boards"] = [{"id": x["id"], "name": x.get("name", "")} for x in (b.json() or {}).get("items", [])]
+    boards, params, seen = [], {"page_size": 100}, set()
+    while True:
+        b = await net.request("GET", PN_API + "/boards", params=params, headers=h, proxy=proxy)
+        if not b.ok:
+            _pn_err(b, "доски")
+        page = b.json() or {}
+        boards.extend({"id": x["id"], "name": x.get("name", "")} for x in page.get("items", []))
+        bookmark = page.get("bookmark")
+        if not bookmark or bookmark in seen:
+            break
+        seen.add(bookmark)
+        params = {"page_size": 100, "bookmark": bookmark}
+    acc["data"]["boards"] = boards
     pins, book = [], None
     while len(pins) < max_pins:
         p = {"page_size": 100}
@@ -127,7 +137,7 @@ async def pn_sync(db, acc: dict, s: dict, proxy=None, max_pins: int = 200, with_
             if sm:
                 views, saves = max(views, _int(sm.get("IMPRESSION"))), max(saves, _int(sm.get("SAVE")))
         text = f"{pin.get('title') or ''} {pin.get('description') or ''} {pin.get('link') or ''}"
-        items.append({"ext_id": ext, "vid": str(pin["id"]), "platform": "Pinterest", "kind": "Пин",
+        items.append({"ext_id": ext, "vid": str(pin["id"]), "platform": "Pinterest", "kind": "Видео" if (pin.get("media") or {}).get("media_type") == "video" else "Пин",
                       "title": (pin.get("title") or pin.get("description") or "Пин").split("\n")[0][:120],
                       "codes": social.codes_in(text), "text": text, "url": f"https://www.pinterest.com/pin/{pin['id']}/",
                       "views": views, "likes": saves, "comments": 0, "published_at": social._iso_ts(pin.get("created_at"))})
@@ -144,7 +154,7 @@ async def pn_publish(db, acc: dict, t: dict, state: dict, s: dict, proxy=None) -
     from . import social, publish
     base = PN_API if s.get("pn_standard") == "1" else PN_SANDBOX
     h = {"Authorization": "Bearer " + await _pn_token(db, acc, s, proxy)}
-    board = acc["data"].get("board_id")
+    board = t.get("pn_board") or acc["data"].get("board_id")
     if not board:
         r = await net.request("GET", base + "/boards", params={"page_size": 25}, headers=h, proxy=proxy)
         items = (r.json() or {}).get("items", []) if r.ok else []
