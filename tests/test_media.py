@@ -149,3 +149,26 @@ class MediaTests(unittest.IsolatedAsyncioTestCase):
                                                      "ptype":"document","code":"tg_p2"})
         bot.send_document.assert_awaited_once()
         bot.send_video.assert_not_awaited()
+
+    async def test_delete_scheduled_post(self):
+        c = self.conn
+        pid = await publish.create_post(c, {"ptype":"text","text":"test","platforms":["vk"],"publish_at":db.now()+600})
+        await publish.delete_post(c,pid)
+        self.assertIsNone(await publish.get_post(c,pid))
+        self.assertFalse(await publish._targets(c,pid))
+
+    async def test_pinterest_destination(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        c = self.conn
+        profiles = [{"id":i,"data":{"boards":[{"id":str(i),"name":"Board"}]}} for i in (5,6)]
+        with TemporaryDirectory() as folder, patch.object(publish,"auto_available",return_value={"pn":True}), patch.object(social,"publish_accounts",return_value=profiles):
+            f = Path(folder)/"photo.jpg"
+            f.write_bytes(b"test")
+            data = {"ptype":"image","text":"test","platforms":["pn"],"files":[{"name":f.name,"token":"fake"}],"pn_account":"5","pn_board":"6"}
+            with patch.object(publish,"media_path",return_value=str(f)):
+                with self.assertRaises(ValueError):
+                    await publish.create_post(c,data)
+                pid = await publish.create_post(c,dict(data,pn_board="5"))
+                post = await publish.get_post(c,pid)
+                self.assertEqual((post["pn_account"],post["pn_board"]),(5,"5"))

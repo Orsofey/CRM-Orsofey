@@ -568,7 +568,7 @@ async def tiktok_sync(db, http, acc: dict, max_videos: int | None = None) -> dic
         page = r.get("data") or {}
         for v in page.get("videos", []):
             text = (v.get("title") or "") + " " + (v.get("video_description") or "")
-            items.append({"ext_id": "tt:" + str(v["id"]), "vid": str(v["id"]), "platform": "TikTok", "kind": "Шортс", "cover": v.get("cover_image_url"),
+            items.append({"ext_id": "tt:" + str(v["id"]), "vid": str(v["id"]), "platform": "TikTok", "kind": "Видео" if (v.get("duration") or 0) > SHORT_MAX_S else "Шортс", "cover": v.get("cover_image_url"),
                           "title": (v.get("title") or v.get("video_description") or "Видео TikTok").split("\n")[0][:120],
                           "codes": codes_in(text), "text": text, "url": v.get("share_url") or "",
                           "views": int(v.get("view_count") or 0), "likes": int(v.get("like_count") or 0),
@@ -951,7 +951,7 @@ async def tg_sync(db, acc: dict, tg_api=None, tg_page=None, proxy: str | None = 
                 seen.add(p["id"])
                 text = p["text"] + " " + p["links"]
                 items.append({"ext_id": f"tg:{username.lower()}/{p['id']}", "vid": str(p["id"]), "platform": "Telegram",
-                              "kind": "Пост", "title": (p["text"] or p["kind"]).split("\n")[0][:120], "codes": codes_in(text),
+                              "kind": p["kind"], "title": (p["text"] or p["kind"]).split("\n")[0][:120], "codes": codes_in(text),
                               "text": text, "url": f"https://t.me/{username}/{p['id']}", "views": p["views"], "likes": 0,
                               "comments": 0, "published_at": p["published_at"]})
             before = min(p["id"] for p in new)
