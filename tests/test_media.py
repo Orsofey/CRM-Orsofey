@@ -219,13 +219,20 @@ class MediaTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(posting.can_publish(acc))
 
     async def test_tiktok_direct_video_and_audit_error(self):
-        info = {"privacy_level_options":["PUBLIC_TO_EVERYONE"],"comment_disabled":True}
+        info = {"privacy_level_options":["PUBLIC_TO_EVERYONE","SELF_ONLY"],"comment_disabled":True}
         acc = {"id":2,"kind":"tt","data":{"access":"fake","scope":"video.publish,video.upload","expires":db.now()+3600}}
         cap = publish.build_captions("Заголовок","Описание #тест","",{"tt":"tt_p1"})["tt"]
         cap["tt_options"] = {"accounts":[2],"privacy":"PUBLIC_TO_EVERYONE","comment":True}
         target = {"cap":cap,"ptype":"video","flist":[{"size":3,"path":"clip.mp4"}]}
         creator = net.Resp(200,body=json.dumps({"data":info}))
         reject = net.Resp(403,body='{"error":{"code":"unaudited_client_can_only_post_to_private_accounts"}}')
+        cap["tt_options"]["privacy"] = "SELF_ONLY"
+        with patch.object(net,"request",side_effect=[creator,reject]) as private_request:
+            with self.assertRaisesRegex(posting.PostError,"закрытый аккаунт.*Только я"):
+                await posting.tt_publish(self.conn,acc,target,{}, {})
+            self.assertEqual(private_request.await_count,2)
+            self.assertEqual(private_request.await_args.kwargs["json"]["post_info"]["privacy_level"],"SELF_ONLY")
+        cap["tt_options"]["privacy"] = "PUBLIC_TO_EVERYONE"
         with patch.object(net,"request",side_effect=[creator,reject]) as request:
             with self.assertRaisesRegex(posting.PostError,"аудит"):
                 await posting.tt_publish(self.conn,acc,target,{}, {})

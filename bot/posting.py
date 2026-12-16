@@ -256,7 +256,7 @@ def _tt_code(r: net.Resp) -> tuple[str, str]:
 
 def _tt_human(code: str, msg: str) -> str:
     return {
-        "unaudited_client_can_only_post_to_private_accounts": "TikTok не разрешил публичную публикацию. Нужен аудит Direct Post. Входящие не использовались.",
+        "unaudited_client_can_only_post_to_private_accounts": "До аудита Direct Post TikTok разрешает отправку только в закрытый аккаунт. Видимости ролика «Только я» недостаточно. Во входящие ничего не отправлено.",
         "scope_not_authorized": "TikTok: при входе не дали право публиковать — нажми «Разрешить публикацию» и поставь галочки",
         "access_token_invalid": "TikTok: вход устарел — войди через TikTok ещё раз",
         "spam_risk_too_many_posts": "TikTok: на сегодня лимит публикаций этого аккаунта исчерпан",
