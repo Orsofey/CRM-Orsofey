@@ -123,6 +123,20 @@ def build_app(db, bot) -> web.Application:
     async def health(_):
         return web.Response(text="ok-media-digest-v1")
 
+    @routes.get("/healthz")
+    async def healthz(_):
+        """Подробный статус: версия кода, наличие ffmpeg, размер временной папки."""
+        import shutil
+        from . import video_dl
+        return web.json_response({
+            "ok": True,
+            "service": "crm-bot",
+            "video_mode": True,
+            "ffmpeg": bool(shutil.which("ffmpeg")),
+            "yt_dlp": video_dl.yt_dlp is not None,
+            "video_tmp": str(video_dl.DOWNLOAD_DIR),
+        })
+
     @routes.get("/login")
     async def login_get(request):
         """Вход по ссылке из /panel: ставим куку и открываем панель."""
