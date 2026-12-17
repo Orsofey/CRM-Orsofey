@@ -683,8 +683,6 @@ async def instagram_sync(db, http, acc: dict, max_media: int | None = None) -> d
     old_views = {k: v for k, v in await cur.fetchall()}
     items = []
     for i, m in enumerate(media):
-        if m.get("media_product_type") == "STORY":
-            continue
         ext = "ig:" + str(m["id"])
         views = old_views.get(ext, 0) or 0
         if i < (3 if max_media == 50 else IG_INSIGHTS_LAST):
@@ -696,8 +694,10 @@ async def instagram_sync(db, http, acc: dict, max_media: int | None = None) -> d
                         views = int((row.get("total_value") or {}).get("value") or vals[0].get("value") or views)
         cap = m.get("caption") or ""
         reel = m.get("media_product_type") == "REELS"
-        items.append({"ext_id": ext, "vid": str(m["id"]), "platform": "Instagram", "cover": m.get("thumbnail_url"), "kind": "Reels" if reel else ("Видео" if m.get("media_type") == "VIDEO" else "Пост"),
-                      "title": (cap or ("Reels" if reel else "Пост")).split("\n")[0][:120], "codes": codes_in(cap), "text": cap,
+        story = m.get("media_product_type") == "STORY"
+        kind = ("Сторис" if story else "Reels" if reel else "Видео" if m.get("media_type") == "VIDEO" else "Пост")
+        items.append({"ext_id": ext, "vid": str(m["id"]), "platform": "Instagram", "cover": m.get("thumbnail_url"), "kind": kind,
+                      "title": (cap or kind).split("\n")[0][:120], "codes": codes_in(cap), "text": cap,
                       "url": m.get("permalink") or "", "views": views, "likes": int(m.get("like_count") or 0),
                       "comments": int(m.get("comments_count") or 0), "published_at": _iso_ts((m.get("timestamp") or "").replace("+0000", "+00:00"))})
     assign_codes(items, lambda it: "ig_" + it["vid"], await keyword_map(db))

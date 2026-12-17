@@ -482,3 +482,24 @@ async def publish(db, acc: dict, t: dict, state: dict, proxy=None) -> dict:
         raise BskyError(f"Bluesky не опубликовал: {j.get('message') or j.get('error') or r.status}")
     rkey = r.json()["uri"].rsplit("/", 1)[-1]
     return {"url": f"https://bsky.app/profile/{d.get('handle') or d['did']}/post/{rkey}", "ext": f"bs:{rkey}"}
+
+
+async def edit_post(db, acc: dict, st: dict, proxy=None, text: str = ""):
+    """Изменить текст уже опубликованного поста Bluesky (перезаписываем запись в репозитории)."""
+    rkey = str(st.get("ext") or "").split(":")[1]
+    if not rkey:
+        raise BskyError("Bluesky: не помню id поста — открой его заново")
+    d = acc["data"]
+    body = fit_text(text)
+    record = {"$type": "app.bsky.feed.post", "text": body, "langs": ["ru"]}
+    f = facets(body)
+    if f:
+        record["facets"] = f
+    lab = labels(st.get("adult") or "")
+    if lab:
+        record["labels"] = lab
+    r = await call(db, acc, "POST", xrpc(acc, "com.atproto.repo.putRecord"), proxy=proxy,
+                   json_body={"repo": d["did"], "collection": "app.bsky.feed.post", "rkey": rkey, "record": record})
+    if not r.ok:
+        j = r.json() or {}
+        raise BskyError(f"Bluesky не принял правку: {j.get('message') or j.get('error') or r.status}")

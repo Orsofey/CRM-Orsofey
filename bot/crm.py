@@ -101,6 +101,16 @@ async def funnel(db, period: str = "30", platform: str | None = None) -> dict:
     views = await _one(db, f"SELECT COALESCE(SUM(views),0) FROM content_v {pw}", pargs)
     from_viewed = await _one(db, "SELECT COUNT(*) FROM users_v u JOIN content_v c ON c.code=u.source WHERE c.views > 0"
                              + (" AND u.platform = ?" if pargs else ""), pargs)
+    # сколько людей подписались на Telegram-канал (этап «subscribed») — отдельно от «зашли в бота»
+    sub_sql = "SELECT COUNT(*) FROM users_v WHERE subscribed_at IS NOT NULL"
+    sub_args = []
+    if platform and platform != "all":
+        sub_sql += " AND platform = ?"
+        sub_args.append(platform)
+    if period_start(period):
+        sub_sql += " AND created_at >= ?"
+        sub_args.append(period_start(period))
+    subscribed = await _one(db, sub_sql, sub_args)
     uw, uargs = _where(0, platform, "u")
     stars = await _one(db, f"SELECT COALESCE(SUM(p.amount),0) FROM payments p JOIN users_v u ON u.id=p.user_id "
                            f"WHERE p.currency='XTR' AND p.created_at >= ? AND {uw}", [start] + uargs)
@@ -113,6 +123,8 @@ async def funnel(db, period: str = "30", platform: str | None = None) -> dict:
         "stages": out_stages, "total": total, "paid": paid,
         "conv": round(paid * 100 / total, 1) if total else 0,
         "views": views, "views_to_bot": round(from_viewed * 100 / views, 2) if views else None,
+        "subscribed": subscribed,
+        "subscribed_pct": round(subscribed * 100 / total, 1) if total else 0,
         "stars": stars, "rub": rub,
         "by_platform": await by_platform(db, start),
         "leads": await lead_counts(db, start, platform),
@@ -364,6 +376,12 @@ async def daily_report(db, day: dt.date | None = None) -> str:
     L += ["", f"💰 Оплаты: {_fmt_money(stars, rub)}"]
     if waiting:
         L.append(f"💬 Ждут твоего ответа (заявки и переписки): {waiting}")
+    # сколько ушло в Telegram-канал и сколько людей на него подписалось
+    sub_all = await _one(db, "SELECT COUNT(*) FROM users_v WHERE subscribed_at IS NOT NULL")
+    tg_posts = await _one(db, "SELECT COUNT(DISTINCT post_id) FROM post_targets WHERE platform='tg' "
+                              "AND status IN ('done','edited')")
+    if tg_posts or sub_all:
+        L += ["", f"📢 В Telegram-канал ушло постов: {tg_posts} · подписались на канал: {sub_all}"]
     L += ["", f"Всего в базе: {total} · оплатили за всё время: {paid_all}"]
     if cfg.public_url:
         L.append(f"Открыть CRM: {cfg.public_url}")

@@ -135,10 +135,11 @@ async def analytics(db, days: int = 30, platform: str | None = None, all_time: b
     fresh = [v for v in fresh_all if id(v) in _sel]
     mature = [v for v in mature_all if id(v) in _sel]
     # ---- люди из бота за период — по соцсети, откуда пришли (как в «Воронке»: метки роликов, ссылки в профиле, слова)
-    cur = await db.execute("SELECT platform, COUNT(*), SUM(paid_at IS NOT NULL) FROM users_v WHERE created_at >= ? GROUP BY platform", [start])
-    people, paid = {}, {}
-    for p, x, y in await cur.fetchall():
-        people[p], paid[p] = x or 0, y or 0
+    cur = await db.execute("SELECT platform, COUNT(*), SUM(paid_at IS NOT NULL), SUM(subscribed_at IS NOT NULL) "
+                           "FROM users_v WHERE created_at >= ? GROUP BY platform", [start])
+    people, paid, subscribed = {}, {}, {}
+    for p, x, y, z in await cur.fetchall():
+        people[p], paid[p], subscribed[p] = x or 0, y or 0, z or 0
     # подключённые (видимые) аккаунты по соцсетям
     cur = await db.execute("SELECT kind, COUNT(*) FROM accounts WHERE hidden=0 GROUP BY kind")
     kind_plat = dict(dbm.ACC_PLATFORM)
@@ -174,7 +175,7 @@ async def analytics(db, days: int = 30, platform: str | None = None, all_time: b
             "posts": len([v for v in fresh_all if v["platform"] == p]), "views": gained.get(p, 0),
             "views_prev": gained_prev.get(p, 0), "total_views": sum(v["views"] for v in pv),
             "typical": _med([v["views"] for v in pm]), "er": _er(pm or pv),
-            "people": ppl, "paid": paid.get(p, 0),
+            "people": ppl, "paid": paid.get(p, 0), "subscribed": subscribed.get(p, 0),
             "per_person": int(gained.get(p, 0) / ppl) if ppl and gained.get(p) else None,
             "shorts_typical": _med([v["views"] for v in pm if v["short"]]),
             "long_typical": _med([v["views"] for v in pm if not v["short"]]),
@@ -204,6 +205,7 @@ async def analytics(db, days: int = 30, platform: str | None = None, all_time: b
             "views_change": round((total_gained - total_prev) * 100 / total_prev) if total_prev and history_days >= 2 * days - 1 else None,
             "posts": len(fresh), "typical": _med([v["views"] for v in mature]), "er": _er(mature or vids),
             "people": total_people, "paid": sum(r["paid"] for r in sel),
+            "subscribed": sum(r["subscribed"] for r in sel),
             "per_person": int(total_gained / total_people) if total_people and total_gained else None,
             "followers": sum(f["now"] for p, f in followers.items() if not platform or platform == "all" or p == platform),
             "followers_change": sum(f["change"] for p, f in followers.items() if not platform or platform == "all" or p == platform),
@@ -352,6 +354,19 @@ def insights(res: dict, vids: list, mature: list) -> list[dict]:
     if k["er"]:
         out.append({"type": "info", "text": f"Вовлечённость {k['er']}%: столько зрителей ставят лайк или пишут комментарий. "
                                            + ("Это хороший уровень." if k["er"] >= 4 else "Нормально 2–6%; подними вопросом к зрителям в конце ролика.")})
+    # Подписки на Telegram-канал: какая соцсеть лучше всего переводит людей в канал
+    sub_rows = [r for r in rows if r.get("subscribed") and r.get("people")]
+    if len(sub_rows) >= 2 and k.get("subscribed"):
+        best = max(sub_rows, key=lambda r: r["subscribed"] / r["people"])
+        pct = round(best["subscribed"] * 100 / best["people"], 1)
+        out.append({"type": "good", "text": f"Лучше всего на канал переводит {best['platform']}: {best['subscribed']} из {best['people']} "
+                                           f"человек ({pct}%) подписались на Telegram-канал. Поставь туда призыв подписаться."})
+    if k.get("people") and k.get("subscribed") is not None:
+        drop = k["people"] - k["subscribed"]
+        if drop > 0 and k["people"] >= 10:
+            out.append({"type": "info", "text": f"Из {k['people']} человек, пришедших в бота, на канал подписались "
+                                               f"{k['subscribed']}. Остальные {drop} остались в боте — проверь, стоит ли "
+                                               f"просить подписаться на канал в первом сообщении."})
     return out
 
 
@@ -363,10 +378,10 @@ async def video_detail(db, code: str) -> dict | None:
     v = dict(r)
     cur = await db.execute("SELECT at, views, likes, comments FROM content_stats WHERE code=? ORDER BY at", [code])
     v["history"] = [{"at": a, "views": b, "likes": c, "comments": d} for a, b, c, d in await cur.fetchall()]
-    cur = await db.execute("SELECT COUNT(*), SUM(paid_at IS NOT NULL), SUM(gift_at IS NOT NULL), SUM(tested_at IS NOT NULL) "
-                           "FROM users WHERE source=?", [code])
-    a, b, c, d = await cur.fetchone()
-    v.update(people=a or 0, paid=b or 0, gift=c or 0, test=d or 0)
+    cur = await db.execute("SELECT COUNT(*), SUM(paid_at IS NOT NULL), SUM(gift_at IS NOT NULL), SUM(tested_at IS NOT NULL), "
+                           "SUM(subscribed_at IS NOT NULL) FROM users WHERE source=?", [code])
+    a, b, c, d, e = await cur.fetchone()
+    v.update(people=a or 0, paid=b or 0, gift=c or 0, test=d or 0, subscribed=e or 0)
     columns = ",".join(col for _, _, col in dbm.STAGES)
     counts = ",".join(f"COUNT({col})" for _, _, col in dbm.STAGES)
     totals = await (await db.execute(f"SELECT {counts} FROM users WHERE source=?", [code])).fetchone()

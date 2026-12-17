@@ -1,8 +1,11 @@
-"""Кросспостинг: один пост → все соцсети. Типы: видео, фото (до 10), GIF, текст.
+"""Кросспостинг: один пост → все соцсети. Типы: видео, фото (до 10), GIF, текст, сторис.
 
 Авто: Telegram-канал (бот публикует сам), Instagram (Reels, фото и карусели — через подключённый Instagram,
 файлы Meta забирает по ссылке). Полуавто: YouTube, TikTok, VK, X, Patreon — CRM готовит файлы и подписи,
 присылает всё в Telegram, а опубликованное сама находит при синхронизации (по метке, кодовому слову или названию).
+
+Сторис (story): фото или видео 9:16. Instagram API не умеет публиковать сторис — там CRM готовит файл,
+и ты выкладываешь его сам. TikTok — то же (сторис в приложении, не через API). VK — CRM публикует сама.
 """
 import html, math
 import json, logging, os, re, secrets, time
@@ -31,7 +34,7 @@ PLATFORMS = {
 }
 ORDER = ["yt", "tt", "ig", "vk", "tg", "x", "bs", "pn", "dc", "fa", "e6", "pt", "ss"]
 MULTI = ("bs", "pn", "dc", "e6", "yt", "tt", "vk", "x", "fa")   # публикуем сами во все аккаунты с «Публиковать сюда» и правами
-PTYPES = {"video": "Видео", "image": "Фото", "gif": "GIF", "document": "Документ", "text": "Текст"}
+PTYPES = {"video": "Видео", "image": "Фото", "gif": "GIF", "document": "Документ", "text": "Текст", "story": "Сторис"}
 # Что умеет каждая соцсеть для каждого типа поста: auto — CRM публикует сама (если подключено), manual — выкладываешь ты
 # Patreon и SubscribeStar не дают API для публикации постов, YouTube — для постов «Сообщества»: там остаётся «вручную»
 # (всё готовое — в карточке поста в CRM: скачать файл, скопировать подпись).
@@ -43,11 +46,15 @@ SUPPORT = {
     "gif": {"vk": "auto", "tg": "auto", "x": "auto", "pt": "manual", **_NEW, "fa": "auto"},
     "text": {"yt": "manual", "vk": "auto", "tg": "auto", "x": "auto", "pt": "manual", "bs": "auto", "dc": "auto",
              "fa": "manual", "ss": "manual"},
+    # Сторис: Instagram и TikTok API не публикуют сторис (Meta и TikTok отдают только посты/ролики) — CRM готовит файл.
+    # Telegram — бот умеет отправлять фото/видео в канал, но не как «историю» (это разные сущности): оставляем сторис для ВК.
+    "story": {"vk": "auto", "tt": "manual", "ig": "manual"},
 }
 NOTES = {("yt", "image"): "пост в «Сообществе»", ("yt", "text"): "пост в «Сообществе»", ("tt", "image"): "фото-пост",
          ("ig", "image"): "фото или карусель", ("ig", "video"): "Reels", ("fa", "text"): "журнал", ("pn", "image"): "пин",
          ("pn", "video"): "видео-пин", ("pn", "gif"): "пин", ("bs", "image"): "до 4 фото", ("e6", "image"): "каждое фото — отдельный пост",
-         ("bs", "video"): "до 3 минут"}
+         ("bs", "video"): "до 3 минут",
+         ("vk", "story"): "сторис в VK", ("tt", "story"): "сторис в приложении TikTok", ("ig", "story"): "сторис в приложении Instagram"}
 # 18+: где можно и как помечать. None — нельзя совсем (бан за откровенный контент), строка — как CRM помечает / что сделать тебе
 ADULT = {
     "yt": None, "tt": None, "ig": None, "vk": None, "pn": None,
@@ -65,8 +72,16 @@ ADULT_BLOCK = {"yt": "YouTube удаляет откровенный контен
                "pn": "Pinterest запрещает откровенный контент"}
 ADULT_LEVELS = {"": "Без 18+", "mature": "18+ без явных сцен", "adult": "18+ откровенно"}
 EXT = {"video": (".mp4", ".mov", ".m4v", ".webm"), "image": (".jpg", ".jpeg", ".png", ".webp"), "gif": (".gif", ".mp4")}
+# Сторис: вертикальное 9:16, 1080×1920. Фото или короткое видео (до 60 с).
+# Instagram и TikTok сами обрезают кадр до 9:16, поэтому допускаем любой вертикальный кадр
+# (телефонный экран 1170×2532 — тоже годится), но не горизонтальный.
+STORY_MAX_SEC = 60
+STORY_SIZE = (1080, 1920)
+STORY_RATIO = 0.5625              # 9/16 — идеальные пропорции сторис
+STORY_MAX_RATIO = 0.8             # выше — кадр не вертикальный, сторис не выйдет
 STATUS_NAME = {"scheduled": "Запланировано", "queued": "В очереди", "processing": "Соцсеть обрабатывает файл",
-               "ready": "Ждёт тебя — выложи вручную", "done": "Опубликовано", "error": "Ошибка"}
+               "ready": "Ждёт тебя — выложи вручную", "done": "Опубликовано", "error": "Ошибка",
+               "edited": "Текст изменён"}
 
 
 def media_dir() -> str:
@@ -153,6 +168,12 @@ def build_captions(title: str, text: str, keyword: str, codes: dict, with_bot: b
                else "🎁 Подарок — в боте, ссылка в профиле.")
     for p, code in codes.items():
         link = bot_link(code)
+        if ptype == "story":
+            # В сторис текст короткий: ссылку на бота в сторис не вставишь (не кликается) — только кодовое слово.
+            out[p] = {"text": (text or head)[:200], "story": True}
+            if p == "vk":
+                out[p]["title"] = title[:100]
+            continue
         if p == "yt":
             out[p] = ({"title": head[:100], "text": f"🎁 Забери подарок: {link}\n\n{text}".strip()} if ptype == "video"
                       else {"text": f"{text}\n\n🎁 Подарок: {link}".strip()})
@@ -249,6 +270,24 @@ def post_files(p: dict) -> list[dict]:
 
 
 # ------------------------------------------------------------------ создание
+def story_kind(f: dict) -> str:
+    """Что за сторис: фото или видео — по расширению файла."""
+    name = (f.get("name") or f.get("path") or "").lower()
+    return "video" if name.endswith((".mp4", ".mov", ".m4v", ".webm")) else "image"
+
+
+def story_check(f: dict, kind: str, duration: float | None) -> str | None:
+    """Сторис должны быть вертикальными, видео — до 60 с. None — всё в порядке, иначе — причина."""
+    w, h = f.get("width") or 0, f.get("height") or 0
+    if w and h:
+        ratio = w / h
+        if ratio > STORY_MAX_RATIO:
+            return "Сторис должны быть вертикальными (9:16, например 1080×1920) — горизонтальный кадр не подойдёт"
+    if kind == "video" and duration and duration > STORY_MAX_SEC:
+        return f"Сторис-видео — до {STORY_MAX_SEC} секунд"
+    return None
+
+
 async def create_post(db, data: dict) -> int:
     ptype = data.get("ptype") if data.get("ptype") in PTYPES else "video"
     raw = data.get("files") or ([{"token": data["token"], "name": data.get("file_name"), "width": data.get("width"),
@@ -263,8 +302,9 @@ async def create_post(db, data: dict) -> int:
     if ptype == "text":
         files = []
     elif not files:
-        raise ValueError({"video": "Выбери видео", "image": "Выбери фото", "gif": "Выбери GIF", "document": "Выбери документ"}[ptype])
-    elif ptype in ("video", "gif", "document") and len(files) > 1:
+        raise ValueError({"video": "Выбери видео", "image": "Выбери фото", "gif": "Выбери GIF",
+                          "document": "Выбери документ", "story": "Выбери фото или видео для сторис"}[ptype])
+    elif ptype in ("video", "gif", "document", "story") and len(files) > 1:
         files = files[:1]
     adult = data.get("adult") if data.get("adult") in ADULT_LEVELS else ""
     auto = await auto_available(db)
@@ -282,6 +322,10 @@ async def create_post(db, data: dict) -> int:
     f0 = files[0] if files else {}
     short = (data["kind"] == "short" if data.get("kind") in ("short", "long") else is_short(dur, f0.get("width"), f0.get("height"))) \
         if ptype == "video" else True
+    if ptype == "story":
+        why = story_check(f0, story_kind(f0), dur)
+        if why:
+            raise ValueError(why)
     pn_account = pn_board = None
     if "pn" in plats and auto.get("pn"):
         accounts = await social.publish_accounts(db, "pn")
@@ -398,6 +442,28 @@ async def list_posts(db, limit: int = 50) -> list:
     return posts
 
 
+async def channel_stats(db) -> dict:
+    """Сколько постов ушло в Telegram-канал и сколько людей с них подписалось на канал."""
+    cur = await db.execute(
+        "SELECT COUNT(*) FROM post_targets WHERE platform='tg' AND status IN ('done','edited')")
+    published = (await cur.fetchone())[0] or 0
+    cur = await db.execute(
+        "SELECT COUNT(DISTINCT t.code) FROM post_targets t WHERE t.platform='tg' AND t.status IN ('done','edited')")
+    posts = (await cur.fetchone())[0] or 0
+    cur = await db.execute(
+        "SELECT COUNT(DISTINCT u.source) FROM users_v u JOIN post_targets t ON t.code=u.source "
+        "WHERE t.platform='tg' AND u.subscribed_at IS NOT NULL")
+    with_sub = (await cur.fetchone())[0] or 0
+    cur = await db.execute(
+        "SELECT COUNT(*) FROM users_v WHERE subscribed_at IS NOT NULL")
+    subscribed = (await cur.fetchone())[0] or 0
+    cur = await db.execute(
+        "SELECT COUNT(*) FROM post_targets WHERE platform='tg' AND status IN ('scheduled','queued','processing')")
+    pending = (await cur.fetchone())[0] or 0
+    return {"published": published, "posts": posts, "with_sub": with_sub, "subscribed": subscribed,
+            "pending": pending, "avg_sub": round(subscribed / posts, 2) if posts else 0}
+
+
 async def get_post(db, pid: int) -> dict | None:
     cur = await db.execute("SELECT * FROM posts WHERE id=?", (pid,))
     r = await cur.fetchone()
@@ -408,6 +474,13 @@ async def get_post(db, pid: int) -> dict | None:
     files = post_files(p)
     p["media"] = [] if p["deleted_file"] else [{"url": file_url(f), "name": f.get("name"), "size": f.get("size")} for f in files]
     p["media_url"] = p["media"][0]["url"] if p["media"] else ""
+    # Готовый файл сториса ровно 1080×1920 — его и заливаешь в приложение
+    p["story_file"] = ""
+    if p["ptype"] == "story" and files and not p["deleted_file"]:
+        try:
+            p["story_file"] = story_jpeg(files[0])
+        except Exception as e:
+            log.info("Не подготовил сторис %s: %s", pid, e)
     p.pop("files", None)
     p["targets"] = await _targets(db, pid)
     p["link"] = {t["platform"]: bot_link(t["code"]) for t in p["targets"]}
@@ -427,13 +500,17 @@ async def _targets(db, pid: int) -> list:
         t["status_name"] = STATUS_NAME.get(t["status"], t["status"])
         t["url"] = t["url"] or t.pop("c_url", None) or ""
         t["editable"] = editable(t)
+        t["edit_hint"] = EDIT_HINT.get(t["platform"], "") if t["editable"] else ""
         if t["platform"] == "tg" and t["editable"] and len(t["caption"].get("text", "")) > 1024:
             t["legacy_long"] = not json.loads(t.get("state") or "{}").get("caption_mode")
         if t["status"] == "done" and any(a.get("limited") for a in json.loads(t.get("state") or "{}").get("accs", {}).values()):
             t.update(status="limited", status_name="Видимость ограничена или не подтверждена")
         t.pop("state", None)
-        cur2 = await db.execute("SELECT COUNT(*) FROM users WHERE source=?", (t["code"],))
-        t["people"] = (await cur2.fetchone())[0]
+        # Сколько людей пришло с этой публикации и сколько из них подписались на Telegram-канал.
+        cur2 = await db.execute("SELECT COUNT(*), SUM(subscribed_at IS NOT NULL), SUM(paid_at IS NOT NULL) "
+                                "FROM users WHERE source=?", (t["code"],))
+        n, subs, paid = await cur2.fetchone()
+        t["people"], t["subscribed"], t["paid"] = n or 0, subs or 0, paid or 0
         out.append(t)
     return out
 
@@ -445,15 +522,36 @@ async def mark_done(db, target_id: int, url: str = ""):
 
 
 def editable(t):
+    """Можно ли CRM изменить уже опубликованный пост прямо в соцсети."""
     if t["status"] != "done" or t["mode"] != "auto":
         return False
     if t["platform"] == "tg":
         return bool(re.fullmatch(r"tg:-?\d+_\d+", t.get("ext_id") or ""))
-    return t["platform"] in ("vk", "dc") and bool(json.loads(t.get("state") or "{}").get("accs"))
+    return t["platform"] in EDIT_API and bool(json.loads(t.get("state") or "{}").get("accs"))
+
+
+# Соцсети, где CRM умеет менять уже опубликованный пост сама (нужен ext_id/id записи)
+EDIT_API = ("vk", "dc", "x", "pn", "bs")
+# Что именно можно изменить в каждой соцсети — показываем подсказку в карточке поста
+EDIT_HINT = {
+    "tg": "Текст и подпись к медиа",
+    "vk": "Текст записи на стене",
+    "dc": "Текст сообщения",
+    "x": "Текст поста",
+    "pn": "Заголовок и описание пина",
+    "bs": "Текст поста",
+    "yt": "У YouTube нет правки через API — правь в Творческой студии",
+    "tt": "TikTok не даёт править опубликованные ролики — только удалить и выложить заново",
+    "ig": "Instagram не даёт править подпись — правь в приложении",
+    "fa": "Fur Affinity не даёт править загруженную работу — правь на сайте",
+    "e6": "e621 не даёт править пост — правь на сайте",
+    "pt": "У Patreon нет API для правки постов",
+    "ss": "У SubscribeStar нет API для правки постов",
+}
 
 
 async def edit_published(db, bot, tid, text, original):
-    from . import posting, net
+    from . import posting, net, networks, atproto
     row = await (await db.execute(
         "SELECT t.*,p.ptype FROM post_targets t JOIN posts p ON p.id=t.post_id WHERE t.id=?", (tid,))).fetchone()
     if not row or not editable(dict(row)):
@@ -486,8 +584,9 @@ async def edit_published(db, bot, tid, text, original):
                 raise ValueError("Telegram не принял правки. Проверь длину, разметку и права бота") from exc
     else:
         platform = t["platform"]
-        if len(text) > (2000 if platform == "dc" else 15000):
-            raise ValueError("Текст превышает лимит соцсети")
+        limit = {"dc": 2000, "x": 280, "bs": 300, "pn": 500, "vk": 15000}.get(platform, 15000)
+        if len(text) > limit:
+            raise ValueError(f"Текст превышает лимит {PLATFORMS[platform]['name']} ({limit} символов)")
         accounts = {str(a["id"]): a for a in await social.publish_accounts(db, platform)}
         settings = await dbm.get_settings(db)
         proxy = social.proxy_url(settings)
@@ -499,6 +598,12 @@ async def edit_published(db, bot, tid, text, original):
             try:
                 if platform == "vk":
                     await posting.edit_wall(db, acc, st, settings, proxy, text)
+                elif platform == "x":
+                    await posting.edit_tweet(db, acc, st, settings, proxy, text)
+                elif platform == "pn":
+                    await networks.edit_pin(db, acc, st, settings, proxy, text)
+                elif platform == "bs":
+                    await atproto.edit_post(db, acc, st, proxy, text)
                 else:
                     mid = st["ext"].split(":")[1]
                     url = acc["data"]["webhook"] + "/messages/" + mid
@@ -507,7 +612,8 @@ async def edit_published(db, bot, tid, text, original):
                     if not r.ok:
                         raise ValueError("Discord не принял изменения")
             except Exception as exc:
-                why = str(exc) if isinstance(exc, posting.PostError) else "Проверь доступ и исходный пост"
+                why = str(exc) if isinstance(exc, (posting.PostError, networks.NetError, atproto.BskyError)) \
+                    else "Проверь доступ и исходный пост"
                 raise ValueError(f"Не удалось изменить {acc['name']}. {why}. Обновлено профилей: {done}") from exc
             done += 1
     cap["text"] = text
@@ -522,6 +628,36 @@ async def update_caption(db, target_id: int, caption: dict):
     await db.execute("UPDATE post_targets SET caption=?, updated_at=? WHERE id=? AND status IN ('scheduled','queued','ready','error')",
                      (json.dumps(caption, ensure_ascii=False), dbm.now(), target_id))
     await db.commit()
+
+
+async def prepare_edit(db, target_id: int, text: str) -> dict:
+    """Правка там, где API нет (YouTube, TikTok, Instagram, e621, Patreon…): CRM готовит текст и
+    помечает пост как «ждёт ручной правки». Сам пост в соцсети не меняется — правишь ты сам."""
+    row = await (await db.execute(
+        "SELECT t.platform, t.status, t.caption, t.ext_id, t.url, p.ptype FROM post_targets t JOIN posts p ON p.id=t.post_id "
+        "WHERE t.id=?", (target_id,))).fetchone()
+    if not row:
+        raise ValueError("Публикация не найдена")
+    plat, status, cap_raw, ext_id, url, ptype = row
+    if status != "done":
+        raise ValueError("Пост ещё не опубликован — правь после публикации")
+    text = (text or "").strip()
+    if not text:
+        raise ValueError("Введи текст")
+    limit = {"yt": 5000, "tt": 2200, "ig": 2200, "e6": 40000, "pt": 10000, "ss": 10000, "fa": 60000}.get(plat, 15000)
+    if len(text) > limit:
+        raise ValueError(f"Слишком длинный текст для {PLATFORMS[plat]['name']} (максимум {limit})")
+    cap = json.loads(cap_raw or "{}")
+    cap["text"] = text
+    if plat == "vk":
+        cap["wall_text"] = text
+    cap["manual_edit"] = True
+    await db.execute("UPDATE post_targets SET caption=?, status='edited', updated_at=? WHERE id=?",
+                     (json.dumps(cap, ensure_ascii=False), dbm.now(), target_id))
+    await db.commit()
+    return {"text": text, "url": url or "", "platform": plat, "name": PLATFORMS[plat]["name"],
+            "hint": EDIT_HINT.get(plat, "Правь в самой соцсети"),
+            "ptype": ptype, "ext_id": ext_id or ""}
 
 
 async def make_auto(db, target_id: int) -> str | None:
@@ -673,6 +809,8 @@ async def _publish_multi(db, t: dict):
                 r = await networks.pn_publish(db, a, t, st, s, px)
             elif t["platform"] == "dc":
                 r = await networks.dc_publish(db, a, t, st, px)
+            elif t["ptype"] == "story" and t["platform"] == "vk":
+                r = await posting.vk_story_publish(db, a, t, st, s, px)
             elif t["platform"] in posting.PUBLISHERS:
                 r = await posting.PUBLISHERS[t["platform"]](db, a, t, st, s, px)
             else:
@@ -817,6 +955,31 @@ def ig_jpeg(f: dict) -> str:
     return file_url({"token": token, "name": "photo.jpg"})
 
 
+def story_jpeg(f: dict) -> str:
+    """Сторис — ровно 1080×1920 (9:16). Если кадр другой, вписываем его в поля, чтобы ничего не срезалось.
+    Возвращает ссылку на готовый файл (для Instagram/TikTok, которые скачивают файл сами)."""
+    path = f["path"]
+    try:
+        from PIL import Image, ImageOps
+    except ImportError:
+        return file_url(f)
+    tw, th = STORY_SIZE
+    with Image.open(path) as im:
+        im = ImageOps.exif_transpose(im).convert("RGB")
+        w, h = im.size
+        if (w, h) == (tw, th) and path.lower().endswith((".jpg", ".jpeg")):
+            return file_url(f)
+        scale = min(tw / w, th / h)
+        nw, nh = max(1, round(w * scale)), max(1, round(h * scale))
+        im = im.resize((nw, nh), Image.LANCZOS)
+        bg = Image.new("RGB", (tw, th), (0, 0, 0))
+        bg.paste(im, ((tw - nw) // 2, (th - nh) // 2))
+        token = secrets.token_urlsafe(18)
+        out = os.path.join(media_dir(), token + ".jpg")
+        bg.save(out, "JPEG", quality=92)
+    return file_url({"token": token, "name": "story.jpg"})
+
+
 async def _publish_ig(db, http, t: dict):
     acc = await social.main_account(db, "ig")     # публикуем в первый видимый аккаунт Instagram
     if not acc:
@@ -902,7 +1065,8 @@ async def notify_manual(db, bot):
         if not manual:
             continue
         names = ", ".join(t["name"] for t in manual)
-        what = {"video": "видео", "image": "фото", "gif": "GIF", "document": "Документ", "text": "текст"}[p["ptype"]]
+        what = {"video": "видео", "image": "фото", "gif": "GIF", "document": "документ", "text": "текст",
+                "story": "сторис"}[p["ptype"]]
         for a in to:
             try:
                 from aiogram.types import FSInputFile, InputMediaPhoto
@@ -929,9 +1093,18 @@ async def notify_manual(db, bot):
                         await bot.send_document(a, FSInputFile(f["path"], filename=f["name"]))
                     elif cfg.public_url:
                         await bot.send_message(a, f"Скачать документ: {file_url(f)}?dl=1")
-                elif p["ptype"] in ("video", "gif") and ok:
+                elif p["ptype"] in ("video", "gif", "story") and ok:
                     f = ok[0]
-                    if f["size"] <= TG_MAX:
+                    if p["ptype"] == "story":
+                        # Сторис: файл 9:16 — ты заливаешь его в приложение (Instagram/TikTok не дают API для сторис)
+                        await bot.send_message(a, "⬇️ Сторис (9:16) — загрузи в приложение Instagram или TikTok:")
+                        if cfg.public_url:
+                            await bot.send_message(a, f"Скачать сторис: {file_url(f)}?dl=1")
+                        elif f["size"] <= TG_MAX:
+                            inp = FSInputFile(f["path"], filename=f["name"])
+                            await bot.send_video(a, inp, supports_streaming=True) if f["name"].lower().endswith(
+                                (".mp4", ".mov", ".m4v", ".webm")) else await bot.send_photo(a, inp)
+                    elif f["size"] <= TG_MAX:
                         inp = FSInputFile(f["path"], filename=f["name"])
                         await (bot.send_animation(a, inp) if p["ptype"] == "gif" else bot.send_video(a, inp, supports_streaming=True))
                     elif cfg.public_url:
@@ -943,6 +1116,8 @@ async def notify_manual(db, bot):
                         await bot.send_message(a, cap["title"], disable_web_page_preview=True)
                     label = "описание" if t["platform"] in ("yt", "vk") and p["ptype"] == "video" else "текст поста" \
                         if p["ptype"] in ("text", "image") else "подпись"
+                    if p["ptype"] == "story":
+                        label = "текст на сторис"
                     await bot.send_message(a, f"{t['name']} — {label}:")
                     await bot.send_message(a, _plain(cap.get("text", "")), disable_web_page_preview=True)
                     if cap.get("tags"):

@@ -379,6 +379,15 @@ a.btn{text-decoration:none; display:inline-block}
 .pv-x .pv-media,.pv-x .pv-grid{margin-top:10px; border-radius:14px; overflow:hidden}
 .pv-x .pv-count{padding:6px 0 0}
 .pv-pt-title{font-weight:700; font-size:17px; margin-top:12px}
+/* Превью сторис — вертикальный кадр 9:16 */
+.pv-story{display:flex; flex-direction:column; align-items:center}
+.pv-story-frame{position:relative; width:100%; max-width:280px; aspect-ratio:9/16; border-radius:18px; overflow:hidden; background:#0b1a2e; box-shadow:0 8px 24px rgba(0,0,0,.22)}
+.pv-story-media{position:absolute; inset:0; width:100%; height:100%; object-fit:cover}
+.pv-story-top{position:absolute; top:0; left:0; right:0; padding:10px 12px 24px; background:linear-gradient(rgba(0,0,0,.45),transparent); color:#fff}
+.pv-story-top .pv-sub{color:rgba(255,255,255,.85)}
+.pv-story-text{position:absolute; left:10px; right:10px; bottom:34px; color:#fff; font-size:14px; line-height:1.35; text-shadow:0 1px 3px rgba(0,0,0,.65); word-break:break-word}
+.pv-story-bottom{position:absolute; left:0; right:0; bottom:0; height:26px; background:linear-gradient(transparent,rgba(0,0,0,.4))}
+.pv-story .pv-count{margin-top:8px}
 .toast{position:fixed; left:50%; transform:translateX(-50%); bottom:90px; z-index:60; padding:10px 16px; border-radius:12px; background:var(--ink); color:var(--bg); font-weight:600; display:none}
 /* вход */
 .login{max-width:380px; margin:12vh auto 0; padding:26px}
@@ -931,6 +940,7 @@ async function viewFunnel(v){
   <div class="grid kpis">
     <div class="glass kpi"><div class="l">Охват контента</div><div class="v">${fmt(d.views)}</div><div class="h">${d.views_to_bot!=null ? `в бота перешли ${d.views_to_bot}%` : "внеси просмотры во «Контенте»"} · за всё время</div></div>
     <div class="glass kpi"><div class="l">Пришли в бота</div><div class="v">${fmt(d.total)}</div><div class="h">${PERIODS.find(p=>p[0]===S.period)[1].toLowerCase()}</div></div>
+    <div class="glass kpi"><div class="l">Подписались на канал</div><div class="v">${fmt(d.subscribed||0)}</div><div class="h">${d.subscribed_pct!=null?`${d.subscribed_pct}% от пришедших в бота`:"—"}</div></div>
     <div class="glass kpi"><div class="l">Оплатили подписку</div><div class="v">${fmt(d.paid)}</div><div class="h">конверсия ${d.conv}% от пришедших</div></div>
     <div class="glass kpi"><div class="l">Выручка</div><div class="v" style="font-size:${(d.stars&&d.rub)?"20px":""}">${money(d.stars,d.rub)}</div><div class="h">звёзды + сделки в ₽</div></div>
   </div>
@@ -953,9 +963,9 @@ async function viewFunnel(v){
   </div>
   <div class="glass card section">
     <h2>По платформам</h2>
-    <p class="hint">Откуда приходят люди и кто из платформ лучше доводит до оплаты.</p>
-    ${d.by_platform.length ? `<div class="tablewrap"><table><thead><tr><th>Платформа</th><th>Охват</th><th>В бота</th><th>Подписка</th><th>Подарок</th><th>Тест</th><th>Оплата</th><th>Конв.</th></tr></thead><tbody>
-    ${d.by_platform.map(r=>`<tr><td>${pic(r.platform,"sm")} <a href="#" data-plat="${esc(r.platform)}">${esc(r.platform)}</a></td><td>${fmt(r.views)}</td><td><b>${fmt(r.users)}</b></td><td>${fmt(r.subscribed)}</td><td>${fmt(r.gift)}</td><td>${fmt(r.test)}</td><td>${fmt(r.paid)}</td><td>${r.conv}%</td></tr>`).join("")}
+    <p class="hint">Откуда приходят люди, кто из платформ лучше доводит до подписки на канал и до оплаты.</p>
+    ${d.by_platform.length ? `<div class="tablewrap"><table><thead><tr><th>Платформа</th><th>Охват</th><th>В бота</th><th>Подписались на канал</th><th>Подарок</th><th>Тест</th><th>Оплата</th><th>Конв.</th></tr></thead><tbody>
+    ${d.by_platform.map(r=>`<tr><td>${pic(r.platform,"sm")} <a href="#" data-plat="${esc(r.platform)}">${esc(r.platform)}</a></td><td>${fmt(r.views)}</td><td><b>${fmt(r.users)}</b></td><td><b>${fmt(r.subscribed||0)}</b></td><td>${fmt(r.gift)}</td><td>${fmt(r.test)}</td><td>${fmt(r.paid)}</td><td>${r.conv}%</td></tr>`).join("")}
     </tbody></table></div>` : `<div class="empty">Пока никто не пришёл за этот период</div>`}
   </div>
   <div class="glass card section">
@@ -1036,6 +1046,7 @@ async function viewContent(v){
         <div class="nums">
           <div><b>${fmt(c.views)}</b><span>просмотры</span></div>
           <div><b>${fmt(c.people)}</b><span>в бота${c.to_bot!=null?` · ${c.to_bot}%`:""}</span></div>
+          <div><b>${fmt(c.subscribed||0)}</b><span>подписались на канал</span></div>
           <div><b>${fmt(c.test)}</b><span>тест</span></div>
           <div><b>${fmt(c.paid)}</b><span>оплата · ${c.conv}%</span></div>
         </div>
@@ -1588,7 +1599,8 @@ async function viewAnalytics(v){
     <div class="glass kpi"><div class="l">Подписчики</div><div class="v">${k.followers?shortNum(k.followers):"—"}</div><div class="h">${k.followers?(k.followers_change?chg(k.followers_change)+" за период":"без изменений"):"подключи соцсети в «Настройках»"}</div></div>
     <div class="glass kpi"><div class="l">Обычный ролик набирает</div><div class="v">${shortNum(k.typical)}</div><div class="h">медиана — половина роликов больше, половина меньше</div></div>
     <div class="glass kpi"><div class="l">Вовлечённость</div><div class="v">${k.er==null?"—":k.er+"%"}</div><div class="h">лайки + комментарии от просмотров</div></div>
-    ${d.has_bot?`<div class="glass kpi"><div class="l">Пришли в бота</div><div class="v">${fmt(k.people)}</div><div class="h">${k.per_person?`1 человек на ${shortNum(k.per_person)} просмотров`:"по меткам и кодовым словам"}</div></div>`:`<div class="glass kpi"><div class="l">Всего просмотров у роликов</div><div class="v">${shortNum(k.total_views)}</div><div class="h">за всё время</div></div>`}
+    ${d.has_bot?`<div class="glass kpi"><div class="l">Пришли в бота</div><div class="v">${fmt(k.people)}</div><div class="h">${k.per_person?`1 человек на ${shortNum(k.per_person)} просмотров`:"по меткам и кодовым словам"}</div></div>
+    <div class="glass kpi"><div class="l">Подписались на канал</div><div class="v">${fmt(k.subscribed||0)}</div><div class="h">${k.people?`${Math.round((k.subscribed||0)*100/k.people)}% от пришедших в бота`:"из соцсетей на Telegram-канал"}</div></div>`:`<div class="glass kpi"><div class="l">Всего просмотров у роликов</div><div class="v">${shortNum(k.total_views)}</div><div class="h">за всё время</div></div>`}
     <div class="glass kpi"><div class="l">Публикаций</div><div class="v">${fmt(k.posts)}</div><div class="h">${k.paid?`оплатили: ${fmt(k.paid)}`:"за период"}</div></div>
   </div>
   ${d.patreon?patreonCard(d.patreon):""}
@@ -1601,12 +1613,12 @@ async function viewAnalytics(v){
   </div>
   <div class="glass card section">
     <h2>Сравнение соцсетей</h2><p class="hint">Где больше смотрят и откуда реально приходят люди. «Обычный ролик» — медиана просмотров роликов старше 2 дней.</p>
-    <div class="tablewrap"><table><thead><tr><th>Соцсеть</th><th>Подписчики</th><th>Просмотры</th><th>Обычный ролик</th><th>Вовлеч.</th><th>Публикаций</th>${d.has_bot?"<th>В бота</th><th>Просмотров на 1 чел.</th><th>Оплаты</th>":""}</tr></thead><tbody>
+    <div class="tablewrap"><table><thead><tr><th>Соцсеть</th><th>Подписчики</th><th>Просмотры</th><th>Обычный ролик</th><th>Вовлеч.</th><th>Публикаций</th>${d.has_bot?"<th>В бота</th><th>На канал</th><th>Просмотров на 1 чел.</th><th>Оплаты</th>":""}</tr></thead><tbody>
     ${d.platforms.map(r=>{ const off = !r.connected && !r.has_data; const dash = v => off ? "—" : v;
       return `<tr class="${off?"muted":""}"><td>${pic(r.platform,"sm")} <b>${esc(r.platform)}</b>${!r.connected?` <a href="#" class="pill" data-goset="1" title="Подключить в «Настройках»">${r.has_data?"без автоподгрузки":"не подключено"}</a>`:""}</td>
       <td>${r.followers!=null?shortNum(r.followers)+(r.followers_change?` <span class="${r.followers_change>0?"up":"down"}">${r.followers_change>0?"+":""}${shortNum(r.followers_change)}</span>`:""):"—"}</td>
-      <td>${dash(shortNum(r.views))}</td><td>${dash(shortNum(r.typical))}</td><td>${dash(r.er==null?"—":r.er+"%")}</td><td>${dash(fmt(r.posts))}</td>${d.has_bot?`<td><b>${fmt(r.people)}</b></td><td>${r.per_person?shortNum(r.per_person):"—"}</td><td>${fmt(r.paid)}</td>`:""}</tr>`; }).join("")}
-    ${d.patreon?`<tr><td>${pic("Patreon","sm")} <b>Patreon</b></td><td>${shortNum(d.patreon.paid)} платных${d.patreon.change?` <span class="${d.patreon.change>0?"up":"down"}">${d.patreon.change>0?"+":""}${d.patreon.change}</span>`:""}</td><td colspan="${d.has_bot?7:4}" class="muted">доход в месяц ${fmt(Math.round(d.patreon.mrr))} · просмотры Patreon не отдаёт</td></tr>`:""}
+      <td>${dash(shortNum(r.views))}</td><td>${dash(shortNum(r.typical))}</td><td>${dash(r.er==null?"—":r.er+"%")}</td><td>${dash(fmt(r.posts))}</td>${d.has_bot?`<td><b>${fmt(r.people)}</b></td><td><b>${fmt(r.subscribed||0)}</b></td><td>${r.per_person?shortNum(r.per_person):"—"}</td><td>${fmt(r.paid)}</td>`:""}</tr>`; }).join("")}
+    ${d.patreon?`<tr><td>${pic("Patreon","sm")} <b>Patreon</b></td><td>${shortNum(d.patreon.paid)} платных${d.patreon.change?` <span class="${d.patreon.change>0?"up":"down"}">${d.patreon.change>0?"+":""}${d.patreon.change}</span>`:""}</td><td colspan="${d.has_bot?8:4}" class="muted">доход в месяц ${fmt(Math.round(d.patreon.mrr))} · просмотры Patreon не отдаёт</td></tr>`:""}
     </tbody></table></div>
   </div>
   <div class="grid three section">
@@ -1728,7 +1740,7 @@ async function openVideo(code){
   openSheet(`
     <div class="row">${pic(x.platform)}<h2 style="font-size:17px;flex:1">${esc(x.title||x.code)}</h2><button class="iconbtn" data-close>${ICON.close}</button></div>
     <div class="row mt8"><span class="pill">${esc(x.platform)} · ${esc(x.kind||"")}</span><span class="code">${esc(x.code)}</span>${x.published_at?`<span class="muted" style="font-size:13px">вышел ${dateStr(x.published_at,false)}${x.age_days!=null?` · ${x.age_days} дн. назад`:""}</span>`:""}</div>
-    <div class="nums mt12"><div><b>${shortNum(x.views)}</b><span>просмотры</span></div><div><b>${shortNum(x.likes)}</b><span>лайки</span></div><div><b>${shortNum(x.comments)}</b><span>комменты</span></div><div><b>${fmt(x.people)}</b><span>в бота</span></div></div>
+    <div class="nums mt12"><div><b>${shortNum(x.views)}</b><span>просмотры</span></div><div><b>${shortNum(x.likes)}</b><span>лайки</span></div><div><b>${shortNum(x.comments)}</b><span>комменты</span></div><div><b>${fmt(x.people)}</b><span>в бота</span></div><div><b>${fmt(x.subscribed||0)}</b><span>подписались на канал</span></div></div>
     ${S.meta.ws_main?`<div class="blk"><div class="lbl">Путь в боте · ${fmt(x.people)}</div>
       <div class="muted">Источник определяется по метке или кодовому слову. Общая ссылка профиля не указывает конкретный ролик.</div>
       ${S.meta.bot_username?`<button class="btn small ghost mt8" id="videoLink">Скопировать ссылку для описания</button>`:""}
@@ -1750,8 +1762,8 @@ async function openVideo(code){
 const PUB = {yt:"YouTube", tt:"TikTok", ig:"Instagram", vk:"VK", tg:"Telegram", x:"X", pt:"Patreon", bs:"Bluesky", pn:"Pinterest", dc:"Discord", fa:"Fur Affinity", e6:"e621", ss:"SubscribeStar"};
 const PUB_OPEN = {yt:"https://www.youtube.com/upload", tt:"https://www.tiktok.com/upload", ig:"https://www.instagram.com/", vk:"https://vk.com/", tg:"https://t.me/", x:"https://x.com/compose/post", pt:"https://www.patreon.com/",
   bs:"https://bsky.app/", pn:"https://www.pinterest.com/pin-creation-tool/", dc:"https://discord.com/app", fa:"https://www.furaffinity.net/submit/", e6:"https://e621.net/uploads/new", ss:"https://www.subscribestar.com/"};
-const PT_ICON = {video:"🎬", image:"🖼", gif:"✨", document:"📎", text:"✍️"};
-const ST_CLS = {done:"good", error:"bad", ready:"warn", processing:"acc", queued:"acc", scheduled:""};
+const PT_ICON = {video:"🎬", image:"🖼", gif:"✨", document:"📎", text:"✍️", story:"📱"};
+const ST_CLS = {done:"good", error:"bad", ready:"warn", processing:"acc", queued:"acc", scheduled:"", edited:"acc", limited:"warn"};
 // Draft metadata is synchronous so closing the tab cannot lose the last keystroke.
 // Store each original File once, separately from frequent text changes.
 const draftPrefix=()=>"post-draft:"+encodeURIComponent(S.meta.ws||"main")+":";
@@ -1872,15 +1884,56 @@ function editPublication(t,id){
   };
   document.body.append(dialog);dialog.showModal();
 }
+/* Правка там, где соцсеть не даёт API (YouTube, TikTok, Instagram…): CRM готовит текст, правишь ты сам. */
+function editManual(t, id){
+  const dialog=document.createElement("dialog");
+  dialog.className="edit-publication";
+  const hint=(S.pubmeta?.edit_hint||{})[t.platform]||"Правь в самой соцсети";
+  dialog.innerHTML=`<h2></h2><p class="hint"></p><textarea class="field" rows="8"></textarea><div class="capshow"></div><div role="alert"></div>
+    <div class="row wrap mt12"><button class="btn ghost">Отмена</button><button class="btn">Готово, сохранить текст</button></div>`;
+  const el=dialog.querySelector("textarea"),btn=dialog.querySelector(".row").lastElementChild;
+  dialog.querySelector("h2").textContent="Изменить текст · "+t.name;
+  dialog.querySelector(".hint").textContent=hint+". CRM сохранит новый текст в карточке поста и покажет его кнопкой «Копировать» — останется вставить его в соцсети.";
+  const original=t.caption.text||"";
+  el.value=captionSource(t.platform,original);
+  formatBar(el,t.platform);
+  const upd=()=>{
+    const value=formatCaption(t.platform,el.value);
+    dialog.querySelector(".capshow").innerHTML=t.platform==="dc"?discordPreview(value):pvText(value,{html:t.platform==="tg"});
+    btn.disabled=!el.value.trim()||value===original;
+  };
+  el.oninput=upd; upd();
+  dialog.querySelector(".ghost").onclick=()=>dialog.close();
+  dialog.onclose=()=>dialog.remove();
+  btn.onclick=async()=>{
+    btn.disabled=true;el.disabled=true;
+    try{
+      const r=await api("/api/post/target",{id:t.id,action:"edit_prepare",text:formatCaption(t.platform,el.value)});
+      dialog.close();
+      const e=r.edit||{};
+      toast("Текст сохранён · не забудь вставить его в "+e.name);
+      openPost(id);
+    }catch(err){dialog.querySelector("[role=alert]").textContent=err.message;btn.disabled=false;el.disabled=false}
+  };
+  document.body.append(dialog);dialog.showModal();
+}
 async function viewPublish(v){
   setTitle("Публикация", "Один пост — во все соцсети");
   const d = await api("/api/posts");
   S.pubmeta = d;
   const autoNames = ["tg","ig",...(d.multi||[])].filter(k=>d.auto[k]).map(k=>PUB[k]);
   const canAuto = ["yt","tt","vk","x","fa"].filter(k=>!d.auto[k]).map(k=>PUB[k]);
+  const cs = d.channel_stats || {};
   v.innerHTML = `
   <button class="btn big" id="newpost" style="width:100%">＋ Новая публикация</button><section class="section" id="drafts"></section>
-  <div class="glass card section"><h2>Как это работает</h2><p class="hint" style="margin:0">Видео, фото, GIF или просто текст — выбираешь тип, пишешь текст, отмечаешь соцсети и сразу видишь, как пост будет выглядеть в каждой. ${autoNames.length?`<b>${autoNames.join(", ")}</b> CRM публикует сама, сразу в соцсеть. `:""}${canAuto.length?`${canAuto.join(", ")} тоже может публиковать сама — нажми «Разрешить публикацию» в <a href="#" data-goset="1">Настройках → Соцсети</a>. `:""}Где у соцсети нет API для публикации (Patreon, SubscribeStar, посты «Сообщества» YouTube), в карточке поста будут файл и готовые подписи — выкладываешь за полминуты, CRM сама найдёт пост и отметит «Опубликовано».${S.meta.ws_main?" Метки и кодовые слова для бота ставятся автоматически.":""}</p></div>
+  <div class="glass card section"><h2>Сколько ушло в канал</h2>
+    <p class="hint">Сколько публикаций CRM отправила именно в Telegram-канал и сколько людей с них подписались на канал.</p>
+    <div class="grid kpis">
+      <div class="glass kpi"><div class="l">Постов в канал</div><div class="v">${fmt(cs.posts||0)}</div><div class="h">${cs.published||0} публикаций · ${cs.pending||0} в очереди</div></div>
+      <div class="glass kpi"><div class="l">Подписались на канал</div><div class="v">${fmt(cs.subscribed||0)}</div><div class="h">${cs.with_sub||0} постов привели подписчиков</div></div>
+      <div class="glass kpi"><div class="l">В среднем с поста</div><div class="v">${cs.avg_sub||0}</div><div class="h">подписчиков на публикацию</div></div>
+    </div></div>
+  <div class="glass card section"><h2>Как это работает</h2><p class="hint" style="margin:0">Видео, фото, GIF, сторис или просто текст — выбираешь тип, пишешь текст, отмечаешь соцсети и сразу видишь, как пост будет выглядеть в каждой. ${autoNames.length?`<b>${autoNames.join(", ")}</b> CRM публикует сама, сразу в соцсеть. `:""}${canAuto.length?`${canAuto.join(", ")} тоже может публиковать сама — нажми «Разрешить публикацию» в <a href="#" data-goset="1">Настройках → Соцсети</a>. `:""}Где у соцсети нет API для публикации (Patreon, SubscribeStar, посты «Сообщества» YouTube, сторис Instagram и TikTok), в карточке поста будут файл и готовые подписи — выкладываешь за полминуты, CRM сама найдёт пост и отметит «Опубликовано».${S.meta.ws_main?" Метки и кодовые слова для бота ставятся автоматически.":""}</p></div>
   <div class="section">${d.items.length ? d.items.map(postCard).join("") : `<div class="glass card empty">Публикаций пока нет</div>`}</div>`;
   v.querySelectorAll("[data-goset]").forEach(el=>el.onclick=e=>{ e.preventDefault(); go("settings"); setTimeout(()=>{ const x=$("#social"); if(x) x.scrollIntoView(); }, 500); });
   drawDrafts();
@@ -1910,9 +1963,13 @@ function confirmRemoval(p){
 }
 function postCard(p){
   const t = p.ptype||"video";
+  const typeName = t==="video"?(p.kind==="short"?"шортс":"видео"):(S.pubmeta?.ptypes[t]||"").toLowerCase();
+  const subs = (p.targets||[]).reduce((a,x)=>a+(x.subscribed||0),0);
+  const ppl = (p.targets||[]).reduce((a,x)=>a+(x.people||0),0);
   return `<div class="glass card postc" data-post="${p.id}">
-    <div class="row"><span>${PT_ICON[t]}</span><b style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(p.title||p.text.slice(0,60)||"Без названия")}</b><span class="muted" style="font-size:12.5px">${t==="video"?(p.kind==="short"?"шортс":"видео"):(S.pubmeta.ptypes[t]||"").toLowerCase()} · ${dateStr(p.publish_at)}</span></div>
-    <div class="row mt8 wrap">${p.targets.map(t=>`<span class="pill ${ST_CLS[t.status]||""}" title="${esc(t.status_name)}">${t.status==="done"?"✓":t.status==="limited"?"🔒":t.status==="error"?"!":t.status==="ready"?"✋":"…"} ${esc(t.name)}${t.views?` · ${shortNum(t.views)}`:""}</span>`).join("")}<button class="btn small danger post-delete" data-remove>Удалить</button></div>
+    <div class="row"><span>${PT_ICON[t]||""}</span><b style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(p.title||p.text.slice(0,60)||"Без названия")}</b><span class="muted" style="font-size:12.5px">${typeName} · ${dateStr(p.publish_at)}</span></div>
+    <div class="row mt8 wrap">${p.targets.map(t=>`<span class="pill ${ST_CLS[t.status]||""}" title="${esc(t.status_name)}">${t.status==="done"?"✓":t.status==="limited"?"🔒":t.status==="error"?"!":t.status==="ready"?"✋":t.status==="edited"?"✎":"…"} ${esc(t.name)}${t.views?` · ${shortNum(t.views)}`:""}${t.subscribed?` · 👥${t.subscribed}`:""}</span>`).join("")}<button class="btn small danger post-delete" data-remove>Удалить</button></div>
+    ${S.meta.ws_main&&(ppl||subs)?`<div class="muted mt8" style="font-size:12.5px">👥 с этого поста в бота: <b>${fmt(ppl)}</b>${subs?` · подписались на канал: <b>${fmt(subs)}</b>`:""}</div>`:""}
   </div>`;
 }
 function fmtDur(s){ s=Math.round(s||0); return `${Math.floor(s/60)}:${String(s%60).padStart(2,"0")}`; }
@@ -1950,10 +2007,11 @@ async function postForm(draft=null){
     if (p==="tg" && !d.auto.tg_adult) return "нужен отдельный канал для 18+ (Настройки)"; if (p==="dc" && !d.auto.dc_adult) return "нет канала Discord с отметкой 18+"; return ""; };
   const direct=p=>sup()[p]==="auto"&&d.auto[p]&&(p!=="pn"||pinLive);
   const mode=p=>!sup()[p]||blockReason(p)?null:direct(p)?"Прямая отправка":$("#manualMode").checked&&!(p==="pn"&&d.auto.pn)?"Вручную":null;
-  const unavailable=p=>p==="tt"?"Нужен Direct Post · video.publish":p==="pn"?"Нужен Standard":sup()[p]==="manual"?"Только вручную":"Подключи публикацию";
+  const unavailable=p=>F.ptype==="story"&&(p==="ig"||p==="tt")?"API сторис нет — только вручную"
+    :p==="tt"?"Нужен Direct Post · video.publish":p==="pn"?"Нужен Standard":sup()[p]==="manual"?"Только вручную":"Подключи публикацию";
   const note = p => d.notes[`${p}:${F.ptype}`] || "";
-  const ACCEPT = {video:"video/*", image:"image/jpeg,image/png,image/webp", gif:"image/gif,video/mp4"};
-  const LABEL = {video:"📹 Выбрать видео", image:"🖼 Выбрать фото (до 10)", gif:"✨ Выбрать GIF", document:"📎 Выбрать документ"};
+  const ACCEPT = {video:"video/*", image:"image/jpeg,image/png,image/webp", gif:"image/gif,video/mp4", story:"video/*,image/jpeg,image/png,image/webp"};
+  const LABEL = {video:"📹 Выбрать видео", image:"🖼 Выбрать фото (до 10)", gif:"✨ Выбрать GIF", document:"📎 Выбрать документ", story:"📱 Выбрать сторис (фото или видео 9:16)"};
   openSheet(`
     <div class="row"><h2>${draft?"Черновик":"Новая публикация"}</h2><div class="spacer"></div><button class="iconbtn" data-close>${ICON.close}</button></div>
     <div class="seg mt12 wrap" id="ftype">${Object.entries(d.ptypes).map(([k,n])=>`<button data-ptype="${k}" class="${k==="video"?"on":""}">${PT_ICON[k]} ${n}</button>`).join("")}</div>
@@ -2098,7 +2156,7 @@ async function postForm(draft=null){
     $("#fmedia").style.display = t==="text" ? "none" : "";
     $("#ffile").accept = ACCEPT[t] || ""; $("#ffile").multiple = t==="image";
     $("#droptxt").textContent = LABEL[t] || ""; $("#fthumbs").innerHTML = ""; $("#fstat").textContent = ""; $("#fprog").style.display="none"; $("#fkind").style.display="none";
-    $("#fmedialbl").textContent = "1. " + ({video:"Видео", image:"Фото", gif:"GIF",document:"Документ"}[t]||"");
+    $("#fmedialbl").textContent = "1. " + ({video:"Видео", image:"Фото", gif:"GIF",document:"Документ",story:"Сторис"}[t]||"");
     const n = t==="text" ? 1 : 2; [["ftextlbl","Текст"],["fplatlbl","Куда"],["fwhenlbl","Когда"],["fprevlbl","Как это будет выглядеть"]].forEach(([id,txt],i)=>$("#"+id).textContent = `${n+i}. ${txt}`);
     $("#ftext").placeholder = t==="text" ? "Текст поста" : "Текст — один на все соцсети";
     renderPlats(); refreshCaps(); upd();
@@ -2157,11 +2215,13 @@ async function postForm(draft=null){
     if(uploading())return toast("Дождись загрузки файлов");
     if(list.some(f=>!f.size))return toast("Пустой файл или папка");
     const detect=f=>f.type==="image/gif"?"gif":["image/jpeg","image/png","image/webp"].includes(f.type)?"image":f.type.startsWith("video/")?"video":"document";
-    const kind=F.ptype==="document"?"document":F.ptype==="gif"&&list[0].type==="video/mp4"?"gif":detect(list[0]);
-    if(kind!=="document"&&list.some(f=>detect(f)!==kind&&!(kind==="gif"&&f.type==="video/mp4")))return toast("Выбери файлы одного типа");
-    if(kind!=="image"&&list.length>1)return toast("Для этого формата выбери один файл");
+    // Сторис — фото или видео 9:16: тип публикации остаётся «story», а внутри определяем фото/видео.
+    const kind=F.ptype==="story"?(list[0].type.startsWith("video/")?"story_video":"story_image")
+      :F.ptype==="document"?"document":F.ptype==="gif"&&list[0].type==="video/mp4"?"gif":detect(list[0]);
+    if(F.ptype!=="story"&&kind!=="document"&&list.some(f=>detect(f)!==kind&&!(kind==="gif"&&f.type==="video/mp4")))return toast("Выбери файлы одного типа");
+    if(F.ptype!=="story"&&kind!=="image"&&list.length>1)return toast("Для этого формата выбери один файл");
     if(kind==="image"&&list.length+(F.ptype==="image"?F.files.length:0)>10)return toast("В одной публикации до 10 фото");
-    if(kind!==F.ptype){
+    if(kind!==F.ptype&&F.ptype!=="story"){
       if(F.files.length)return toast("Удали старое вложение или смени формат публикации");
       setType(kind);
     }
@@ -2175,11 +2235,15 @@ async function postForm(draft=null){
       if (item.isVideo){ const vid = document.createElement("video"); vid.preload="metadata"; vid.src=item.url;
         vid.onloadedmetadata = () => { if(!F.files.includes(item)||!field.isConnected)return; item.width=vid.videoWidth; item.height=vid.videoHeight; item.duration=vid.duration;
           if (F.ptype==="video"){ F.meta={duration:vid.duration};upd(); setKind((restored&&draft.kind)||(vid.duration<=180 && vid.videoHeight>=vid.videoWidth ? "short" : "long"));
-            $("#droptxt").textContent = `${fmtDur(vid.duration)} · ${(f.size/1048576).toFixed(0)} МБ — заменить`; } renderPreview(); }; }
+            $("#droptxt").textContent = `${fmtDur(vid.duration)} · ${(f.size/1048576).toFixed(0)} МБ — заменить`; }
+          else if (F.ptype==="story"){ F.meta={duration:vid.duration}; upd();
+            $("#droptxt").textContent = `${fmtDur(vid.duration)} · ${(f.size/1048576).toFixed(0)} МБ — заменить`; }
+          renderPreview(); }; }
       else { const im = new Image(); im.onload = () => { if(!F.files.includes(item)||!field.isConnected)return; item.width=im.naturalWidth; item.height=im.naturalHeight; renderPreview(); }; im.src = item.url; }
     }
     if (F.ptype==="video" && !F.kind) setKind(list[0].size < 200*1048576 ? "short" : "long");
     if (F.ptype==="image") $("#droptxt").textContent = F.files.length >= 10 ? "Максимум 10 фото" : "🖼 Добавить ещё фото";
+    else if (F.ptype==="story") $("#droptxt").textContent = `${list[0].name} — заменить`;
     else if (["gif","document"].includes(F.ptype)) $("#droptxt").textContent = `${list[0].name} — заменить`;
     if(restored&&draft.kind)setKind(draft.kind);
     save();showMedia(F.files.length-list.length); drawThumbs(); renderPreview(); upd();
@@ -2369,6 +2433,23 @@ function pvRender(p, o){
   const fullText=title&&text.split("\n")[0].trim()!==title.trim()?[title,text].filter(Boolean).join("\n\n"):text;
   const vertical = ptype==="video" ? kind!=="long" : files[0] && files[0].height > files[0].width;
   const count = (n, lim, label) => `<div class="pv-count ${n>lim?"over":""}">${n} / ${lim}${n>lim?` — ${label}`:""}</div>`;
+  if (ptype === "story"){
+    // Сторис — вертикальный кадр 9:16 с текстом поверх. Так он выглядит в Instagram, TikTok и VK.
+    const st = S.pubmeta?.story || {};
+    const w = files[0]?.width||0, h = files[0]?.height||0;
+    const ratio = w&&h ? w/h : 0;
+    const bad = ratio ? (ratio > (st.max_ratio||0.8)) : false;
+    const isVideo = files[0]?.isVideo;
+    return `<div class="pv pv-story"><div class="pv-story-frame">
+        ${isVideo?`<video src="${esc(files[0].url)}" muted playsinline preload="metadata" class="pv-story-media"></video>`
+          :files[0]?`<img src="${esc(files[0].url)}" alt="" class="pv-story-media">`:""}
+        <div class="pv-story-top"><span class="pv-sub">${esc(acc)}</span></div>
+        <div class="pv-story-text">${pvText(cap.text||"",{})}</div>
+        <div class="pv-story-bottom"></div></div>
+      <div class="muted mt8" style="font-size:12.5px">📱 Сторис ${esc(p==="vk"?"VK":PUB[p]||"")} · ${w&&h?`${w}×${h}`:"размер не известен"} · ${st.size?`лучше ${st.size[0]}×${st.size[1]}`:""}${isVideo&&files[0]?.duration?` · ${fmtDur(files[0].duration)}`:""}</div>
+      ${bad?`<div class="pv-count over">Сторис должен быть вертикальным 9:16 — смени файл или обрежь</div>`:""}
+      ${count((cap.text||"").length, 200, "в сторис текста много не читают")}</div>`;
+  }
   if (p === "tg"){
     const long = ptype!=="text" && text.length > 1024;
     return `<div class="pv pv-tg"><div class="pv-tg-head">${pvAva(acc)}<div><b>${esc(o.adult?"канал 18+":acc)}</b><div class="pv-sub">канал</div></div></div>
@@ -2468,15 +2549,25 @@ async function openPost(id){
     : t==="document" ? `<a class="btn ghost mt8" href="${esc(p.media[0].url)}?dl=1" download>📎 Скачать документ</a>`
     : t==="video" ? `<video src="${esc(p.media[0].url)}" controls playsinline preload="metadata" class="pvid"></video>`
     : `<div class="thumbs mt8">${p.media.map(m=>`<a class="thumb" href="${esc(m.url)}" target="_blank" rel="noopener"><img src="${esc(m.url)}" alt=""></a>`).join("")}</div>`;
+  const tgT = p.targets.find(x=>x.platform==="tg");
+  const totP = p.targets.reduce((a,x)=>a+(x.people||0),0), totS = p.targets.reduce((a,x)=>a+(x.subscribed||0),0);
+  const metrics = S.meta.ws_main ? `<div class="glass card section" style="padding:12px">
+      <div class="row wrap" style="gap:14px;font-size:13px">
+        <span>👥 <b>${fmt(totP)}</b> пришли в бота с этого поста</span>
+        <span>🔔 <b>${fmt(totS)}</b> подписались на канал</span>
+        ${tgT&&tgT.status==="done"?`<span>📢 Пост в канале: <a href="${esc(tgT.url||"#")}" target="_blank" rel="noopener">открыть</a></span>`:""}
+      </div></div>` : "";
   openSheet(`
-    <div class="row"><h2 style="flex:1;font-size:18px">${PT_ICON[t]} ${esc(p.title||p.text.slice(0,60)||"Публикация")}</h2><button class="iconbtn" data-close>${ICON.close}</button></div>
+    <div class="row"><h2 style="flex:1;font-size:18px">${PT_ICON[t]||""} ${esc(p.title||p.text.slice(0,60)||"Публикация")}</h2><button class="iconbtn" data-close>${ICON.close}</button></div>
     <div class="muted mt8" style="font-size:13px">${t==="video"?(p.kind==="short"?"Шортс":"Длинное видео")+(p.duration?" · "+fmtDur(p.duration):""):(S.pubmeta?S.pubmeta.ptypes[t]:t)}${p.media.length>1?` · ${p.media.length} шт.`:""} · ${p.publish_at>Date.now()/1000?"выйдет "+dateStr(p.publish_at):"с "+dateStr(p.publish_at)}${p.keyword?` · слово <b>${esc(p.keyword)}</b>`:""}</div>
     ${media}
+    ${metrics}
     ${p.targets.map(x=>targetCard(x,p)).join("")}
     <div class="row mt12"><button class="btn ghost" id="pcheck">Проверить, вышли ли посты</button><div class="spacer"></div><button class="btn small danger" id="pdel">Удалить</button></div>
     <div class="muted" style="font-size:12.5px;margin-top:6px">CRM сама проверяет соцсети каждые 3 часа и отмечает «Опубликовано», когда найдёт пост по метке, кодовому слову или заголовку.</div>`);
   const sh = $("#sheet");
   sh.querySelectorAll("[data-edit-post]").forEach(b=>b.onclick=()=>editPublication(p.targets.find(x=>x.id===+b.dataset.editPost),id));
+  sh.querySelectorAll("[data-edit-manual]").forEach(b=>b.onclick=()=>editManual(p.targets.find(x=>x.id===+b.dataset.editManual),id));
   sh.querySelectorAll("[data-copytext]").forEach(b=>b.onclick=()=>copy(b.dataset.copytext));
   sh.querySelectorAll("[data-done]").forEach(b=>b.onclick=async()=>{ const url = prompt("Ссылка на опубликованный пост (можно пропустить):","")||""; await api("/api/post/target",{id:+b.dataset.done, action:"done", url}); openPost(id); });
   sh.querySelectorAll("[data-auto]").forEach(b=>b.onclick=async()=>{ b.disabled=true; try{ await api("/api/post/target",{id:+b.dataset.auto, action:"auto"}); toast("Публикую сам — займёт до минуты"); }catch(e){ toast(e.message); } openPost(id); });
@@ -2491,17 +2582,28 @@ function canAutoNow(t, p){
 }
 function targetCard(t, p){
   const c = t.caption||{};
-  const manual = t.mode==="manual" && t.status!=="done";
-  const what = {video:"Видео", image:"Фото", gif:"GIF",document:"Документ"}[p.ptype||"video"];
+  const manual = t.mode==="manual" && t.status!=="done" && t.status!=="edited";
+  const what = {video:"Видео", image:"Фото", gif:"GIF", document:"Документ", story:"Сторис"}[p.ptype||"video"];
+  const editApi = (S.pubmeta?.edit_api)||[];
+  const canEditApi = t.editable && editApi.includes(t.platform);
+  const hint = t.edit_hint || (S.pubmeta?.edit_hint||{})[t.platform] || "";
+  const done = t.status==="done" || t.status==="edited";
   return `<div class="tcard ${ST_CLS[t.status]||""}">
     <div class="row">${pic(t.platform,"sm")}<b>${esc(t.name)}</b><span class="muted" style="font-size:12.5px">${t.mode==="auto"?"публикует CRM":"выкладываешь ты"}</span><div class="spacer"></div>
       <span class="pill ${ST_CLS[t.status]||""}">${esc(t.status_name)}</span></div>
-    ${t.error?`<div class="mt8" style="color:${t.status==="done"?"var(--ink2)":"var(--bad)"};font-size:13px">${esc(t.error)}</div>`:""}
+    ${t.error?`<div class="mt8" style="color:${done?"var(--ink2)":"var(--bad)"};font-size:13px">${esc(t.error)}</div>`:""}
     ${p.adult && manual && (S.pubmeta||{}).adult && S.pubmeta.adult[t.platform] ? `<div class="mt8" style="font-size:13px">🔞 ${esc(S.pubmeta.adult[t.platform])}</div>` : ""}
+    ${t.platform==="ig"&&p.ptype==="story"?`<div class="mt8" style="font-size:13px">📱 Instagram не даёт API для историй — CRM даёт готовый файл 1080×1920, ты заливаешь его в приложении.</div>`:""}
+    ${t.platform==="tt"&&p.ptype==="story"?`<div class="mt8" style="font-size:13px">📱 TikTok не даёт API для историй — CRM даёт готовый файл 1080×1920, ты заливаешь его в приложении.</div>`:""}
     ${t.status==="limited"&&t.url?`<a class="btn small ghost" href="${esc(t.url)}" target="_blank" rel="noopener">Открыть в соцсети</a>`:""}
-    ${t.status==="done"?`<div class="row mt8 wrap">${t.editable&&!(t.legacy_long&&p.ptype!=="text")?`<button class="btn small" data-edit-post="${t.id}">Редактировать текст</button>`:`<span class="muted">Правки в самой соцсети</span>`}${t.url?`<a class="btn small ghost" href="${esc(t.url)}" target="_blank" rel="noopener">Открыть</a>`:""}<span class="muted" style="font-size:13px">${t.views!=null&&t.views?`${fmt(t.views)} просмотров`:""}${S.meta.ws_main?`${t.views?" · ":""}${fmt(t.people)} в бота`:""}</span></div>`:""}
+    ${done?`<div class="row mt8 wrap">
+      ${canEditApi?`<button class="btn small" data-edit-post="${t.id}">Редактировать текст</button>`
+        :done?`<button class="btn small ghost" data-edit-manual="${t.id}" title="${esc(hint)}">Изменить текст</button>`:""}
+      ${t.url?`<a class="btn small ghost" href="${esc(t.url)}" target="_blank" rel="noopener">Открыть</a>`:""}
+      <span class="muted" style="font-size:13px">${t.views!=null&&t.views?`${fmt(t.views)} просмотров`:""}${S.meta.ws_main?`${t.views?" · ":""}${fmt(t.people)} в бота${t.subscribed?` · ${fmt(t.subscribed)} подписались на канал`:""}`:""}</span></div>`:""}
     ${manual?`<div class="row mt8">
         ${what && p.media.length ? p.media.map((m,i)=>`<a class="btn small" href="${esc(m.url)}?dl=1" download>⬇ ${what}${p.media.length>1?" "+(i+1):""}</a>`).join("") : ""}
+        ${p.story_file?`<a class="btn small" href="${esc(p.story_file)}?dl=1" download>⬇ Сторис 1080×1920</a>`:""}
         ${c.title?`<button class="btn small ghost" data-copytext="${esc(pvPlain(c.title))}">Копировать заголовок</button>`:""}
         <button class="btn small ghost" data-copytext="${esc(pvPlain(c.text))}">Копировать текст</button>
         ${c.tags?`<button class="btn small ghost" data-copytext="${esc(c.tags)}">Копировать теги</button>`:""}
@@ -2510,7 +2612,8 @@ function targetCard(t, p){
         ${canAutoNow(t, p)?`<button class="btn small" data-auto="${t.id}">Опубликовать автоматически</button>`:""}</div>`:""}
     ${t.status==="error"?`<div class="row mt8"><button class="btn small" data-retry="${t.id}">Повторить</button></div>`:""}
     <details class="mt8"><summary class="muted" style="cursor:pointer;font-size:13px">Подпись и метка <span class="code">${esc(t.code)}</span></summary>
-      ${c.title?`<div class="capshow"><b>${esc(pvPlain(c.title))}</b></div>`:""}<div class="capshow">${t.platform==="dc"?discordPreview(c.text):pvText(c.text,{html:t.platform==="tg"})}</div></details>
+      ${c.title?`<div class="capshow"><b>${esc(pvPlain(c.title))}</b></div>`:""}<div class="capshow">${t.platform==="dc"?discordPreview(c.text):pvText(c.text,{html:t.platform==="tg"})}</div>
+      ${hint?`<div class="muted mt8" style="font-size:12.5px">✎ ${esc(hint)}</div>`:""}</details>
   </div>`;
 }
 

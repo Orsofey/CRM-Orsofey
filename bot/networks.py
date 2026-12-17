@@ -206,6 +206,21 @@ async def pn_publish(db, acc: dict, t: dict, state: dict, s: dict, proxy=None) -
             "note": "" if base == PN_API else "пробный доступ Pinterest: пин виден только тебе, пока приложение не одобрено"}
 
 
+async def edit_pin(db, acc: dict, st: dict, s: dict, proxy=None, text: str = "", title: str = ""):
+    """Изменить описание (и заголовок) уже опубликованного пина Pinterest."""
+    pid = str(st.get("ext") or "").split(":")[1]
+    if not pid:
+        raise NetError("Pinterest: не помню id пина — открой его заново")
+    base = PN_API if s.get("pn_standard") == "1" else PN_SANDBOX
+    h = {"Authorization": "Bearer " + await _pn_token(db, acc, s, proxy)}
+    body = {"description": text[:500]}
+    if title:
+        body["title"] = title[:100]
+    r = await net.request("PATCH", base + f"/pins/{pid}", json=body, headers=h, proxy=proxy)
+    if not r.ok:
+        _pn_err(r, "правка пина")
+
+
 # ================================================================== Discord
 DC_AUTH = "https://discord.com/oauth2/authorize"
 DC_TOKEN = "https://discord.com/api/oauth2/token"

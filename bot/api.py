@@ -318,6 +318,10 @@ async def handle(db, ctx: Ctx, method: str, path: str, q: dict, body: dict) -> t
                      "ptypes": publish.PTYPES, "order": publish.ORDER, "adult": publish.ADULT, "adult_block": publish.ADULT_BLOCK,
                      "adult_levels": publish.ADULT_LEVELS, "multi": list(publish.MULTI),
                      "names": {k: v["name"] for k, v in publish.PLATFORMS.items()},
+                     "edit_hint": publish.EDIT_HINT, "edit_api": list(publish.EDIT_API),
+                     "channel_stats": await publish.channel_stats(db),
+                     "story": {"max_sec": publish.STORY_MAX_SEC, "size": list(publish.STORY_SIZE),
+                               "ratio": publish.STORY_RATIO, "max_ratio": publish.STORY_MAX_RATIO},
                      "default_platforms": [p for p in (s.get("post_platforms") or "yt,tt,ig,vk,tg").split(",") if p],
                      "public_url": cfg.public_url, "bot_username": runtime.state.get("bot_username", "")}
     if method == "GET" and path == "/api/post":
@@ -357,6 +361,13 @@ async def handle(db, ctx: Ctx, method: str, path: str, q: dict, body: dict) -> t
                 await publish.edit_published(db, ctx.bot, tid, str(body.get("text") or ""), body.get("original"))
             except ValueError as exc:
                 return 400, {"error": str(exc)}
+        elif action == "edit_prepare":
+            # Правка там, где соцсеть не даёт API (YouTube, TikTok, Instagram…): CRM готовит текст — правишь ты сам
+            try:
+                res = await publish.prepare_edit(db, tid, str(body.get("text") or ""))
+            except ValueError as exc:
+                return 400, {"error": str(exc)}
+            return 200, {"ok": True, "edit": res}
         elif action == "caption" and isinstance(body.get("caption"), dict):
             await publish.update_caption(db, tid, {k: str(v) for k, v in body["caption"].items() if k in ("title", "text")})
         else:

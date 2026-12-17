@@ -595,6 +595,67 @@ async def vk_publish(db, acc: dict, t: dict, st: dict, s: dict, proxy=None) -> d
     return {"url": f"https://vk.com/wall{owner}_{pid}", "ext": f"vk:{owner}_{pid}"}
 
 
+# ------------------------------------------------- VK: сторис (photos.saveStoryPhoto + stories.publish)
+async def vk_story_publish(db, acc: dict, t: dict, st: dict, s: dict, proxy=None) -> dict:
+    """Опубликовать сторис в VK. Фото и видео — разными методами, оба через stories.publish."""
+    tok = await vk_token(db, acc, s, proxy)
+    owner = int(acc.get("ext") or acc["data"].get("vk_user") or 0)
+    if not owner:
+        raise PostError("VK: не знаю, куда публиковать — обнови аккаунт VK в Настройках")
+    gid = -owner if owner < 0 else None
+    gp = {"group_id": gid} if gid else {}
+    cap = t["cap"]
+    text = (cap.get("text") or "").strip()[:500]
+    story_id = st.get("story_id")
+    is_video = (t["flist"][0].get("name") or "").lower().endswith((".mp4", ".mov", ".m4v", ".webm"))
+    if not story_id:
+        f = t["flist"][0]
+        if is_video:
+            # видео-сторис: сначала загружаем в сообщество, потом stories.publish
+            v = await _vk("video.save", tok, proxy, name=(cap.get("title") or text[:120] or "Сторис"),
+                          description=text[:5000], wallpost=0, **gp)
+            up = await _vk_upload(v["upload_url"], "video_file", f, "video", proxy)
+            vid = up.get("video_id") or v.get("video_id")
+            if not vid:
+                raise PostError("VK не подтвердил загрузку видео")
+            owner_v = up.get("owner_id") or v.get("owner_id") or owner
+            story_id = f"{owner_v}_{vid}"
+        else:
+            srv = await _vk("photos.getMessagesUploadServer", tok, proxy, peer_id=owner, **gp)
+            up = await _vk_upload(srv["upload_url"], "photo", f, "image", proxy)
+            ph = await _vk("photos.saveStoryPhoto", tok, proxy, photo=up["photo"], server=up["server"],
+                           hash=up["hash"], user_id=owner, **gp)
+            item = ph[0] if isinstance(ph, list) and ph else ph
+            if not isinstance(item, dict) or not item.get("id"):
+                raise PostError("VK не принял фото для сторис")
+            story_id = f"{item.get('owner_id') or owner}_{item['id']}"
+        st["story_id"] = story_id
+    # stories.publish: либо готовый объект (photo_id/video_id), либо текстовая история
+    story = st.get("story_obj")
+    if not story:
+        pid = int(story_id.split("_")[1])
+        story = {"photo_id": -1, "video_id": -1}
+        if is_video:
+            story["video_id"] = pid
+        else:
+            story["photo_id"] = pid
+        st["story_obj"] = story
+    params = {"owner_id": owner, "media_type": "photo" if story.get("photo_id", -1) != -1 else "video"}
+    if story.get("photo_id", -1) != -1:
+        params["photo_id"] = story["photo_id"]
+    else:
+        params["video_id"] = story["video_id"]
+    if text:
+        params["text"] = text
+    if gid:
+        params["from_group"] = 1
+    r = await _vk("stories.publish", tok, proxy, **params)
+    sid = (r or {}).get("post_id") or (r or {}).get("id")
+    if not sid:
+        raise PostError("VK не опубликовал сторис — проверь права на сторис сообщества")
+    return {"url": f"https://vk.com/story{owner}_{sid}", "ext": f"vkst:{owner}_{sid}"}
+
+
 # ================================================================== X (OAuth 2.0 с PKCE)
 X_AUTH = "https://x.com/i/oauth2/authorize"
 X_API = "https://api.x.com/2/"
@@ -747,6 +808,21 @@ async def x_publish(db, acc: dict, t: dict, st: dict, s: dict, proxy=None) -> di
     note = "Если работа 18+ — включи в X «Отмечать медиа как деликатное» (Настройки → Конфиденциальность → Ваши посты)" \
         if t.get("adult") else ""
     return {"url": f"https://x.com/{user}/status/{tid}", "ext": f"x:{tid}", "note": note}
+
+
+async def edit_tweet(db, acc: dict, st: dict, s: dict, proxy=None, text: str = ""):
+    """Изменить текст уже опубликованного поста X (API v2: POST /2/tweets/:id)."""
+    tid = str(st.get("ext") or "").split(":")[1]
+    if not tid:
+        raise PostError("X: не помню id поста — открой его заново")
+    tok = await x_token(db, acc, s, proxy)
+    r = await net.request("POST", X_API + f"tweets/{tid}", headers={"Authorization": "Bearer " + tok},
+                          json={"text": x_fit(text)}, proxy=proxy)
+    if not r.ok:
+        raise PostError(_x_human(r, "правка поста"))
+    j = (r.json() or {}).get("data") or {}
+    if not j.get("id"):
+        raise PostError("X не подтвердил правку")
 
 
 # ================================================================== Fur Affinity (по cookie, как браузер)
