@@ -2675,6 +2675,14 @@ function socialCard(d){
     <div class="setrow"><div class="main"><div>Присылать в Telegram файлы для ручной публикации</div><div class="s">Только для соцсетей, где публиковать сама CRM не может. Выключено — всё готовое лежит в карточке поста в CRM (скачать файл, скопировать подпись).</div></div>
       <label class="toggle"><input type="checkbox" id="manualtg" ${so.manual_tg?"checked":""}><span></span></label></div>
     <div class="setrow" style="display:block">
+      <b>Что CRM умеет публиковать сама</b>
+      <div class="s mt8" style="font-size:13px">
+        <b>Публикует сама:</b> Telegram (видео, фото, альбом, GIF, текст), VK (посты, фото, GIF, <b>сторис</b>), Instagram (Reels, фото, карусель), TikTok (видео, фото-пост), YouTube (видео, шортсы), X (текст, фото, GIF, видео), Discord (текст и файлы), Bluesky, Pinterest, e621.
+        <br><b>Только вручную:</b> сторис Instagram и TikTok (у Meta и TikTok нет API для историй — CRM даёт готовый файл 1080×1920), посты «Сообщества» YouTube, Patreon и SubscribeStar (нет API), текстовые посты в TikTok и Instagram.
+        <br><b>Правка опубликованного:</b> CRM правит сама в Telegram, VK, Discord, X, Pinterest и Bluesky. В YouTube, TikTok, Instagram, e621, Patreon и SubscribeStar API правки нет — CRM сохранит новый текст в карточке поста, а ты вставишь его в соцсети сам.
+      </div>
+    </div>
+    <div class="setrow" style="display:block">
       <b>Прокси (если соцсеть недоступна с хостинга)</b>
       <div class="s mt8" style="font-size:13px">Сервер Amvera в России: Instagram и X оттуда заблокированы, YouTube может тормозить. Если в статусе ошибка связи — укажи HTTP-прокси за рубежом, и все запросы к соцсетям пойдут через него. ${so.proxy?(so.proxy_shared?"✅ Работает прокси автора.":"✅ Прокси задан."):""}</div>
       <input class="field mt8" id="sproxy" type="password" autocomplete="off" placeholder="${so.proxy?"задан — вставь новый, чтобы заменить":"http://логин:пароль@адрес:порт"}">
