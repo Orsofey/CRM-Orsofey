@@ -1,5 +1,6 @@
 """Тесты режима /video: разбор ссылок, лимиты, сжатие, отправка в чат."""
 import asyncio
+import os
 import re
 import unittest
 from pathlib import Path
@@ -39,6 +40,17 @@ class UrlParsingTests(unittest.TestCase):
         self.assertTrue(video_dl._is_direct_file("https://cdn.site/a.mp4"))
         self.assertTrue(video_dl._is_direct_file("https://cdn.site/a.MP4?token=1"))
         self.assertFalse(video_dl._is_direct_file("https://youtube.com/watch?v=1"))
+
+    def test_download_dir_not_doubled(self):
+        """VIDEO_TMP_DIR уже задаёт папку — не добавляем crm_video второй раз."""
+        import importlib
+        with patch.dict(os.environ, {"VIDEO_TMP_DIR": "/data/crm_video"}):
+            mod = importlib.reload(video_dl)
+            self.assertEqual(str(mod.DOWNLOAD_DIR).replace("\\", "/"), "/data/crm_video")
+        with patch.dict(os.environ, {"VIDEO_TMP_DIR": "/data"}):
+            mod = importlib.reload(video_dl)
+            self.assertEqual(str(mod.DOWNLOAD_DIR).replace("\\", "/"), "/data/crm_video")
+        importlib.reload(video_dl)  # возвращаем модуль в исходное состояние
 
     def test_blocked_host_needs_auth(self):
         self.assertTrue(video_dl._is_blocked("https://www.instagram.com/reel/abc"))

@@ -31,7 +31,9 @@ import tempfile
 
 # Временная папка: файлы удаляются после отправки, в проекте (git) ничего не копится.
 # На Amvera /data — постоянное хранилище, но чистим сами, чтобы не копить мусор.
-DOWNLOAD_DIR = Path(os.getenv("VIDEO_TMP_DIR") or (Path("/data") if os.path.isdir("/data") else Path(tempfile.gettempdir()))) / "crm_video"
+# VIDEO_TMP_DIR задаёт папку целиком; без него берём /data (Amvera) или системный tmp.
+_BASE_DIR = Path(os.getenv("VIDEO_TMP_DIR") or (Path("/data") if os.path.isdir("/data") else Path(tempfile.gettempdir())))
+DOWNLOAD_DIR = _BASE_DIR if _BASE_DIR.name == "crm_video" else _BASE_DIR / "crm_video"
 DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
 
 # Лимиты Telegram Bot API: sendVideo — до 50 МБ.
