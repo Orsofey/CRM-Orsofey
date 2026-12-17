@@ -8,7 +8,7 @@ send-методы в retry с бэкоффом, чтобы обычные ком
 """
 import asyncio
 import logging
-from typing import Any, Callable
+from typing import Any, Callable, Optional
 
 log = logging.getLogger("crm.send")
 
@@ -38,6 +38,14 @@ async def answer(message, text: str, **kwargs: Any):
 
 async def answer_audio(message, *args: Any, **kwargs: Any):
     return await _retry(message.answer_audio, *args, **kwargs)
+
+
+async def answer_video(message, *args: Any, **kwargs: Any):
+    return await _retry(message.answer_video, *args, **kwargs)
+
+
+async def answer_document(message, *args: Any, **kwargs: Any):
+    return await _retry(message.answer_document, *args, **kwargs)
 
 
 async def edit_text(message, text: str, **kwargs: Any):

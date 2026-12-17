@@ -1,0 +1,20 @@
+# Секреты и мусор не должны попадать в образ.
+.env
+.git
+.gitignore
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+data/
+*.db
+*.db-journal
+downloads/
+crm_music/
+crm_video/
+*.zip
+*.exe
+*.apk
+assets/media/
+Dockerfile
+.dockerignore

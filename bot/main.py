@@ -3,7 +3,7 @@ from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
 from .config import cfg
 from . import db as dbm, scheduler, runtime, web, workspaces, packs
-from .handlers import funnel, payments, admin, tracking, music
+from .handlers import funnel, payments, admin, tracking, music, video
 
 
 async def main():
@@ -21,8 +21,10 @@ async def main():
     except Exception as e:
         logging.warning("get_me не удался: %s", e)
     dp = Dispatcher(db=db)                      # db попадает в хендлеры аргументом `db`
-    # funnel последним: в нём «любой текст = сообщение автору» (music раньше него, иначе «скачай …» перехватит funnel)
-    dp.include_routers(tracking.router, admin.router, payments.router, music.router, funnel.router)
+    # funnel последним: в нём «любой текст = сообщение автору» (music/video раньше него, иначе
+    # «скачай …» перехватит funnel). video перед music: «скачай видео <ссылка>» — это видео,
+    # а не музыкальный поиск.
+    dp.include_routers(tracking.router, admin.router, payments.router, video.router, music.router, funnel.router)
     await web.start(db, bot)                    # панель CRM на порту PORT (по умолчанию 8080)
     asyncio.create_task(scheduler.run(bot, db))
     asyncio.create_task(scheduler.run_publish(bot, db))
