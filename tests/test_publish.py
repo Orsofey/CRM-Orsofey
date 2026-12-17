@@ -165,6 +165,18 @@ class PublishTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("/pins/999", req.await_args.args[1])
         self.assertEqual(req.await_args.kwargs["json"]["description"], "Новое описание")
 
+    async def test_edit_bluesky_post(self):
+        from bot import atproto
+        acc = {"id": 1, "ext": "did:plc:abc", "data": {"did": "did:plc:abc", "pds": "https://pds.test",
+                                                       "access": "tok", "dpop": {}}}
+        resp = net.Resp(200, {}, "{}")
+        with patch.object(atproto, "call", new=AsyncMock(return_value=resp)) as call:
+            await atproto.edit_post(self.conn, acc, {"ext": "bs:abc123"}, None, "Новый текст Bluesky")
+        self.assertIn("com.atproto.repo.putRecord", call.await_args.args[3])
+        body = call.await_args.kwargs["json_body"]
+        self.assertEqual(body["rkey"], "abc123")
+        self.assertEqual(body["record"]["text"], "Новый текст Bluesky")
+
     # ---------------------------------------------------------------- сторис в VK
     async def test_vk_story_publish(self):
         acc = {"id": 1, "ext": "-25", "data": {"vk_access": "fake"}}
