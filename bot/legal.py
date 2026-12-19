@@ -16,7 +16,7 @@ def _contact() -> str:
 def _page(title: str, body: str) -> str:
     return f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>{title} · Orsofey CRM</title>
-<link rel="icon" href="/favicon.png"><style>
+<link rel="icon" href="/favicon.png?v=outline4"><style>
 :root{{--bg:#eaf3ff;--card:#ffffffcc;--ink:#0f2a4a;--mute:#4a6688;--acc:#1f7cff}}
 @media (prefers-color-scheme:dark){{:root{{--bg:#0b1b33;--card:#13294acc;--ink:#e6f0ff;--mute:#9fb6d6;--acc:#5aa8ff}}}}
 body{{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 -apple-system,Segoe UI,Roboto,sans-serif;padding:24px 16px}}
