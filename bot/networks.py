@@ -522,35 +522,106 @@ async def e6_sync(db, acc: dict, proxy=None) -> dict:
     return {"ok": True, "title": d["user"], "subscribers": None, "videos": len(items), "linked": sum(1 for it in items if not it.get("default"))}
 
 
+E6_RATINGS = {"": "s", "mature": "q", "adult": "e"}
+
+
 def e6_rating(adult: str) -> str:
-    return {"adult": "e", "mature": "q"}.get(adult or "", "s")
+    if adult not in E6_RATINGS:
+        raise NetError("e621: выбери рейтинг S, Q или E")
+    return E6_RATINGS[adult]
+
+
+def e6_tags(raw, artist=""):
+    tags = list(dict.fromkeys(x.lstrip("#").lower() for x in re.split(r"[\s,]+", raw) if x.strip("#")))
+    if artist:
+        tags = list(dict.fromkeys([artist.lower().replace(" ", "_"), *tags]))
+    if any(x.startswith(("rating:", "-rating:")) for x in tags):
+        raise NetError("e621: убери rating: из тегов и выбери рейтинг в редакторе")
+    if not tags:
+        raise NetError("e621: укажи теги работы")
+    return tags
+
+
+def e6_mime(f):
+    with open(f["path"], "rb") as stream:
+        h = stream.read(32)
+    if h.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if h.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if h.startswith((b"GIF87a", b"GIF89a")):
+        return "image/gif"
+    if h.startswith(b"RIFF") and h[8:12] == b"WEBP":
+        return "image/webp"
+    if h.startswith(b"\x1aE\xdf\xa3") and b"webm" in h:
+        return "video/webm"
+    if h[4:8] == b"ftyp" and h[8:12] in (b"isom", b"iso2", b"mp41", b"mp42", b"avc1"):
+        return "video/mp4"
+    raise NetError("e621: формат файла не распознан. Проверь оригинал и загрузи заново")
+
+
+def e6_check(files, tags, source):
+    if not files:
+        raise NetError("e621: нужен файл")
+    e6_tags(tags)
+    if source and not re.fullmatch(r"https?://[^\s/]+(?:/\S*)?", source):
+        raise NetError("e621: укажи ссылку на оригинал работы или оставь поле пустым")
+    return [e6_mime(f) for f in files]
 
 
 async def e6_publish(db, acc: dict, t: dict, state: dict, proxy=None) -> dict:
     d = acc["data"]
-    tags = [x for x in re.split(r"[\s,]+", (t.get("tags") or "").lower().replace("#", "")) if x]
-    artist = (d.get("artist") or d["user"]).lower().replace(" ", "_")
-    if artist not in tags:
-        tags.insert(0, artist)
-    if len(tags) < 5:
-        raise NetError("e621: добавь в «Теги» хотя бы 4 тега (вид, персонаж, что на картинке) — без них загрузку отклонят")
+    headers = _e6_headers(d)
+    files, source = t["flist"], t.get("source") or ""
+    rating = e6_rating(t.get("adult", ""))
+    raw = t.get("tags") or ""
+    types = e6_check(files, raw, source)
+    tags = e6_tags(raw, d.get("artist") or "")
     done = state.setdefault("done", [])
-    mime = {"gif": "image/gif", "video": "video/mp4"}.get(t["ptype"], "image/jpeg")
-    for f in t["flist"][:4 if t["ptype"] == "image" else 1]:
-        if f["token"] in [x["token"] for x in done]:
+    pending = state.setdefault("pending", {})
+    for f, mime in zip(files, types):
+        token = f["token"]
+        if any(x["token"] == token for x in done):
             continue
-        data = {"upload[tag_string]": " ".join(tags), "upload[rating]": e6_rating(t.get("adult")),
-                "upload[source]": t.get("source") or "", "upload[description]": (t["cap"].get("text") or "")[:5000]}
-        r = await net.request("POST", E6 + "/uploads.json", data=data, headers=_e6_headers(d), proxy=proxy, timeout=600,
-                              files=[("upload[file]", f["name"], f["path"], mime)])
-        j = r.json() or {}
-        if r.ok and j.get("success") is not False and (j.get("post_id") or j.get("location")):
-            pid = j.get("post_id") or str(j.get("location", "")).rstrip("/").rsplit("/", 1)[-1]
-        elif j.get("reason") == "duplicate" and j.get("post_id"):
-            pid = j["post_id"]
+        if token in pending:
+            item = pending[token]
+            r = await net.request("GET", E6 + "/uploads/" + item["id"] + ".json", headers=headers, proxy=proxy)
         else:
-            raise NetError(f"e621 не принял: {j.get('message') or j.get('reason') or r.status}"[:250])
-        done.append({"token": f["token"], "id": str(pid)})
+            data = {"upload[tag_string]": " ".join(tags), "upload[rating]": rating,
+                    "upload[source]": source, "upload[description]": (t["cap"].get("text") or "")[:5000]}
+            r = await net.request("POST", E6 + "/uploads.json", data=data, headers=headers, proxy=proxy, timeout=600,
+                                  files=[("upload[file]", f["name"], f["path"], mime)])
+        j = r.json()
+        if not isinstance(j, dict):
+            j = {}
+        status = str(j.get("status") or "")
+        if j.get("reason") == "duplicate" or status.startswith("duplicate") or j.get("duplicate_post_id"):
+            pending.pop(token, None)
+            raise NetError("e621: этот файл уже есть на сайте. Новая публикация не создана")
+        if not r.ok or j.get("success") is False or status in ("failed", "error"):
+            if status in ("failed", "error"):
+                pending.pop(token, None)
+            detail = j.get("error_message") or j.get("message") or j.get("errors") or j.get("reason")
+            hint = {401:"Проверь имя и API-ключ",403:"Проверь права на загрузку",413:"Слишком большой файл",429:"Превышен лимит запросов"}
+            raise NetError(f"e621 ({r.status}): {detail or hint.get(r.status) or 'загрузка отклонена'}"[:300])
+        location = str(j.get("location") or "")
+        post = re.search(r"/posts/(\d+)/?$", location)
+        pid = str(j.get("post_id") or (post and post[1]) or "")
+        if pid.isdecimal() and int(pid):
+            pending.pop(token, None)
+            done.append({"token": token, "id": pid})
+            if len(done) < len(files):
+                return {"wait": True}
+            continue
+        upload = re.search(r"/uploads/(\d+)/?$", location)
+        uid = str(j.get("upload_id") or (upload and upload[1]) or "")
+        if token not in pending and uid.isdecimal():
+            pending[token] = {"id": uid, "start": dbm.now()}
+        if token not in pending:
+            raise NetError("e621: нет номера поста или загрузки. Проверь историю загрузок")
+        if dbm.now() - pending[token]["start"] > 1800:
+            raise NetError("e621: обработка дольше 30 минут. Проверь историю загрузок")
+        return {"wait": True}
     first = done[0]["id"]
     return {"url": f"{E6}/posts/{first}", "ext": f"e6:{first}"}
 

@@ -748,6 +748,8 @@ def x_fit(text: str, link: str = "", limit: int = 280) -> str:
 
 
 async def x_publish(db, acc: dict, t: dict, st: dict, s: dict, proxy=None) -> dict:
+    if t.get("adult") and t["ptype"] != "text" and acc.get("id") not in t["cap"].get("sensitive_accounts", []):
+        raise PostError("X: маркировка медиа для профиля не подтверждена. Создай пост заново после проверки настроек X")
     tok = await x_token(db, acc, s, proxy)
     h = {"Authorization": "Bearer " + tok}
     ptype = t["ptype"]
@@ -805,7 +807,7 @@ async def x_publish(db, acc: dict, t: dict, st: dict, s: dict, proxy=None) -> di
     if not tid:
         raise PostError(_x_human(r, "пост"))
     user = (acc.get("name") or acc.get("ref") or "").lstrip("@") or "i"
-    note = "Если работа 18+ — включи в X «Отмечать медиа как деликатное» (Настройки → Конфиденциальность → Ваши посты)" \
+    note = "Отображение предупреждения зависит от настроек X и зрителя" \
         if t.get("adult") else ""
     return {"url": f"https://x.com/{user}/status/{tid}", "ext": f"x:{tid}", "note": note}
 

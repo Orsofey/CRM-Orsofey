@@ -2030,7 +2030,17 @@ async function postForm(draft=null){
       <div class="seg wrap" id="fadult">${Object.entries(d.adult_levels||{"":"Без 18+"}).map(([k,n])=>`<button data-adult="${k}" class="${k===""?"on":""}">${esc(n)}</button>`).join("")}</div>
       <div class="muted" id="fadulthint" style="font-size:12.5px;margin-top:6px">Пост для всех. Если в посте есть откровенное — выбери 18+: CRM не отправит его туда, где за это банят, а где можно — поставит нужную метку.</div>
       <input class="field mt8" id="ftags" placeholder="Теги через пробел: для e621, Fur Affinity (например: wolf male solo digital_media_(artwork))">
-      <input class="field mt8" id="fsource" placeholder="Источник для e621 (ссылка на твою страницу) — необязательно" style="display:none">
+      <div id="e6Options" class="mt12" hidden>
+        <label class="f" for="fsource">Источник работы на e621</label>
+        <input class="field" type="url" id="fsource" placeholder="Ссылка на оригинал, если есть">
+        <div class="muted mt8">S — Safe · Q — Questionable · E — Explicit. Выбери возрастную метку выше по содержанию работы. Каждое вложение станет отдельным постом с общими тегами и рейтингом. Работы с разными рейтингами отправляй отдельно.</div>
+        <label class="row mt8"><input type="checkbox" id="e6Confirm"><span id="e6Label"></span></label>
+      </div>
+      <div id="xOptions" class="mt12" hidden>
+        <a href="https://x.com/settings/your_tweets" target="_blank" rel="noopener">Открыть настройки публикаций X</a>
+        <div class="muted mt8">Маркировка действует на все медиа профиля. X решает, кому показывать предупреждение. CRM не может проверить настройку автоматически.</div>
+        <label class="row mt8"><input type="checkbox" id="xConfirm">Я включил отметку деликатных медиа во всех выбранных профилях X</label>
+      </div>
     </div>
     <div class="blk"><div class="lbl" id="fplatlbl">3. Куда</div><div class="hint">По умолчанию доступны только прямые отправки. Серые площадки не получат пост.</div><div class="pgrid" id="fplats"></div>
       <label class="row mt12"><input type="checkbox" id="manualMode"> Разрешить подготовку для ручной публикации</label></div>
@@ -2144,12 +2154,17 @@ async function postForm(draft=null){
     $("#fplats").innerHTML = d.order.map(k => { const m = mode(k), br = blockReason(k);
       const why = br ? "🔞 " + br : sup()[k]?unavailable(k):"не поддерживает " + d.ptypes[F.ptype].toLowerCase();
       return `<button class="ptog ${m && F.platforms.has(k)?"on":""} ${m?"":"off"}" aria-pressed="${selected.includes(k)}" data-pt="${k}" ${m?"":"disabled"} title="${esc(m && F.adult && d.adult[k] ? d.adult[k] : "")}"><b>${pic(k,"sm")}${PUB[k]}</b><span>${m ? m + (note(k)?` · ${note(k)}`:"") + (F.adult && d.adult[k] ? " · 🔞 с меткой" : "") : esc(why)}</span></button>`; }).join("");
-    $("#fsource").style.display = F.platforms.has("e6") && mode("e6") ? "" : "none";
+    $("#e6Options").hidden = !selected.includes("e6");
+    $("#e6Label").textContent = "Подтверждаю рейтинг " + (F.adult==="adult"?"E · Explicit":F.adult==="mature"?"Q · Questionable":"S · Safe") + " для всех вложений e621";
+    $("#xOptions").hidden = !(F.adult && F.ptype!=="text" && selected.includes("x"));
+    if($("#xOptions").hidden) $("#xConfirm").checked=false;
+    if($("#e6Options").hidden) $("#e6Confirm").checked=false;
     sh.querySelectorAll("[data-pt]").forEach(b=>b.onclick=()=>{ const k=b.dataset.pt; F.platforms.has(k)?F.platforms.delete(k):F.platforms.add(k); renderPlats(); refreshCaps(); renderPreview(); upd(); });
   };
   const setType = t => {
     if(uploading())return toast("Дождись загрузки файлов");
     $("#stage").replaceChildren(); $("#fmedia").classList.remove("has-media");
+    $("#e6Confirm").checked=false;
     F.ptype = t; F.files.forEach(f=>f.url&&URL.revokeObjectURL(f.url)); F.files = []; F.kind = null; F.meta = {};
     sh.querySelectorAll("[data-ptype]").forEach(b=>b.classList.toggle("on", b.dataset.ptype===t));
     $("#fmedia").style.display = t==="text" ? "none" : "";
@@ -2161,8 +2176,8 @@ async function postForm(draft=null){
     renderPlats(); refreshCaps(); upd();
   };
   sh.querySelectorAll("[data-ptype]").forEach(b=>b.onclick=()=>{if(F.ptype!==b.dataset.ptype)setType(b.dataset.ptype)});
-  sh.querySelectorAll("[data-adult]").forEach(b=>b.onclick=()=>{ F.adult = b.dataset.adult; sh.querySelectorAll("[data-adult]").forEach(x=>x.classList.toggle("on", x===b));
-    $("#fadulthint").innerHTML = F.adult ? "Пост 18+: <b>YouTube, TikTok, Instagram, VK и Pinterest</b> отключены — там за это банят. Telegram — только в отдельный канал 18+, Discord — только в каналы с отметкой 18+, Bluesky и e621 получат метку, для Fur Affinity, X, Patreon и SubscribeStar CRM напомнит, какую метку поставить."
+  sh.querySelectorAll("[data-adult]").forEach(b=>b.onclick=()=>{ $("#e6Confirm").checked=$("#xConfirm").checked=false; F.adult = b.dataset.adult; sh.querySelectorAll("[data-adult]").forEach(x=>x.classList.toggle("on", x===b));
+    $("#fadulthint").innerHTML = F.adult ? "Пост 18+: <b>YouTube, TikTok, Instagram, VK и Pinterest</b> отключены — там за это банят. Telegram — только в отдельный канал 18+, Discord — только в каналы с отметкой 18+, Bluesky и e621 получат метку, в X проверь маркировку медиа до отправки."
       : "Пост для всех. Если в посте есть откровенное — выбери 18+: CRM не отправит его туда, где за это банят, а где можно — поставит нужную метку.";
     renderPlats(); refreshCaps(); renderPreview(); upd(); });
   $("#ftags").addEventListener("input", ()=>refreshCaps());
@@ -2229,6 +2244,7 @@ async function postForm(draft=null){
       const item = {file:f, url:URL.createObjectURL(f), name:f.name, isVideo:f.type.startsWith("video/"), pct:0};
       if(restored)item.key=restored[F.files.length].key;
       else cacheFile(item);
+      $("#e6Confirm").checked=false;
       F.files.push(item);
       if(F.ptype==="document")continue;
       if (item.isVideo){ const vid = document.createElement("video"); vid.preload="metadata"; vid.src=item.url;
@@ -2294,6 +2310,8 @@ async function postForm(draft=null){
     $("#fpreview").querySelectorAll("video").forEach(v=>{v.controls=true;v.autoplay=false;v.pause()});
   }
   $("#fgo").onclick = async () => {
+    if(!$("#e6Options").hidden && !$("#e6Confirm").checked) return toast("Подтверди рейтинг e621 в разделе возрастной метки");
+    if(!$("#xOptions").hidden && !$("#xConfirm").checked) return toast("Подтверди маркировку в настройках X");
     if(lost&&!confirm("Некоторые вложения не сохранены в черновике. Опубликовать текущий набор файлов?"))return;
     if(ttProblem())return toast(ttProblem());
     if(S.when==="later"&&!(new Date($("#fat").value).getTime()>Date.now()+30000)){
@@ -2302,7 +2320,8 @@ async function postForm(draft=null){
     $("#fgo").disabled = true; $("#ferr").textContent = "";
     const body = {direct_only:plats().every(direct),tt_options:ttSelected()?ttChoice():null,pn_account:pinProfile.value,pn_board:pinBoard.value,ptype:F.ptype, files:F.files.filter(f=>f.token).map(f=>({token:f.token, name:f.name, width:f.width, height:f.height})),
       title:$("#ftitle").value, text:$("#ftext").value, keyword:$("#fkw").value, platforms:plats().filter(p=>mode(p)), kind:F.kind, duration:F.meta.duration,
-      adult:F.adult, tags:$("#ftags").value, source:$("#fsource").value};
+      adult:F.adult, e6_rating:$("#e6Confirm").checked?({adult:"e",mature:"q"}[F.adult]||"s"):null,
+      x_sensitive:$("#xConfirm").checked, tags:$("#ftags").value, source:$("#fsource").value};
     if (S.when==="later") body.publish_at = Math.floor(new Date($("#fat").value).getTime()/1000);
     if (F.captions) body.captions = Object.fromEntries(Object.entries(F.captions).filter(([k,c])=>c._edited&&body.platforms.includes(k)).map(([k,c])=>[k,{title:c.title,text:c.text,previewCode:c.previewCode}]));
     try{ const r = await api("/api/post", body); sent=true;if(last){try{removeDraft(last)}catch{toast("Не удалось удалить черновик")}} if(!field.isConnected||!sh.classList.contains("open")){drawDrafts();return}toast(S.when==="later"?"Запланировано":"Публикую"); closeSheet(); go("publish"); setTimeout(()=>openPost(r.id), 400); }
@@ -2488,7 +2507,7 @@ function pvRender(p, o){
   if (p === "x"){
     return `<div class="pv pv-card pv-x"><div class="pv-row" style="align-items:flex-start">${pvAva(acc)}<div style="flex:1;min-width:0">
       <div><b>${esc(acc)}</b> <span class="pv-sub">@${esc(acc.toLowerCase().replace(/\s+/g,""))} · сейчас</span></div>
-      <div class="pv-body">${pvText(text)}</div>${pvMedia(files, "r169", 4)}
+      <div class="pv-body">${pvText(text)}</div><div class="${o.adult?"pv-blur":""}">${pvMedia(files, "r169", 4)}</div>${o.adult&&files.length?'<div class="pv-sub">Пример скрытия медиа. Видимость зависит от настроек X.</div>':""}
       <div class="pv-row pv-icons">💬 <span>⟲</span> <span>♡</span> <span>📊</span></div></div></div>${count(text.length, 280, "без X Premium пост не уйдёт — сократи")}</div>`;
   }
   const blur = o.adult && ["tg","dc","bs"].includes(p) ? "pv-blur" : "";
@@ -2524,7 +2543,7 @@ function pvRender(p, o){
     const tags = (o.tags||"").split(/[\s,]+/).filter(Boolean);
     return `<div class="pv pv-card pv-e6">${pvMedia(files.slice(0,1), "r11")}<div class="pv-row" style="margin-top:8px"><span class="pv-e6-rate ${r[1]}">Rating: ${r[0]}</span><span class="spacer"></span><span class="pv-sub">↑0 ♥0</span></div>
       <div class="pv-tags">${tags.length?tags.slice(0,40).map(t=>`<span>${esc(t)}</span>`).join(""):""}</div>
-      <div class="pv-body">${pvClip(text, 300)}</div>${tags.length<4?`<div class="pv-count over">Тегов: ${tags.length} — e621 нужно хотя бы 4 (вид, персонаж, что на картинке)</div>`:""}
+      <div class="pv-body">${pvClip(text, 300)}</div>${!tags.length?`<div class="pv-count over">Добавь точные теги работы, например вид, автора и персонажа</div>`:""}
       <div class="pv-sub">Ссылки на бота нет — e621 запрещает рекламу</div></div>`;
   }
   if (p === "ss"){

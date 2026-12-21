@@ -306,7 +306,9 @@ async def create_post(db, data: dict) -> int:
                           "document": "Выбери документ", "story": "Выбери фото или видео для сторис"}[ptype])
     elif ptype in ("video", "gif", "document", "story") and len(files) > 1:
         files = files[:1]
-    adult = data.get("adult") if data.get("adult") in ADULT_LEVELS else ""
+    adult = data.get("adult", "")
+    if not isinstance(adult, str) or adult not in ADULT_LEVELS:
+        raise ValueError("Выбери допустимую возрастную метку")
     auto = await auto_available(db)
     plats = [p for p in ORDER if p in (data.get("platforms") or []) and p in support(ptype) and not adult_check(p, adult, auto)]
     if not plats:
@@ -314,6 +316,20 @@ async def create_post(db, data: dict) -> int:
                          (" (для 18+ доступны не все — смотри пометки)" if adult else ""))
     tags = re.sub(r"\s+", " ", str(data.get("tags") or "").replace(",", " ")).strip()[:1000]
     source = str(data.get("source") or "").strip()[:500]
+    if "e6" in plats:
+        from . import networks
+        if data.get("e6_rating") != networks.e6_rating(adult):
+            raise ValueError("Подтверди рейтинг e621 для всех вложений")
+        try:
+            override = (data.get("captions") or {}).get("e6") or {}
+            networks.e6_check(files, override.get("tags") or tags, source)
+        except networks.NetError as exc:
+            raise ValueError(str(exc)) from exc
+    x_ids = []
+    if "x" in plats and adult and files and auto.get("x"):
+        if data.get("x_sensitive") is not True:
+            raise ValueError("X: сначала включи маркировку деликатных медиа в профиле и подтверди её")
+        x_ids = [a["id"] for a in await social.publish_accounts(db, "x")]
     title, text = str(data.get("title") or "").strip()[:200], str(data.get("text") or "").strip()[:5000]
     if not (title or text):
         raise ValueError("Напиши название или текст")
@@ -403,6 +419,8 @@ async def create_post(db, data: dict) -> int:
             if with_bot and old and re.fullmatch(r"[a-zA-Z0-9_]+_p\d+", old):
                 caps[p]["text"] = re.sub(re.escape(bot_link(old)) + r"(?![\w-])",
                                          lambda _: bot_link(codes[p]), caps[p]["text"])
+    if x_ids:
+        caps["x"]["sensitive_accounts"] = x_ids
     if "tt" in caps and auto.get("tt"):
         caps["tt"]["tt_options"] = choice
     for p in plats:
@@ -694,6 +712,10 @@ async def retry(db, target_id: int):
         for entry in state.get("accs", {}).values():
             if entry.get("error"):
                 keep = {k: entry[k] for k in ("video", "guid") if k in entry} if row[0] == "vk" else {}
+                if row[0] == "e6":
+                    keep = {k: entry[k] for k in ("pending", "done") if k in entry}
+                    for upload in keep.get("pending", {}).values():
+                        upload["start"] = dbm.now()
                 entry.clear()
                 entry.update(keep)
     else:
