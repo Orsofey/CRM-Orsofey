@@ -116,6 +116,23 @@ class RatingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([call.args[1] for call in request.await_args_list], [
             "https://api.x.com/2/media/metadata", "https://api.x.com/2/tweets"])
 
+    async def test_x_metadata_unavailable_waits_and_retries_without_reupload(self):
+        target = dict(self.target, ptype="image", cap={"text": "test", "x_warning": "other"})
+        state = {}
+        with patch.object(posting, "x_token", return_value="tok"), patch.object(net, "request", side_effect=[
+                net.Resp(200, body='{"data":{"id":"media-1"}}'),
+                net.Resp(503, body='{"detail":"Service Unavailable"}')]) as request:
+            result = await posting.x_publish(None, {"id": 4}, target, state, {})
+        self.assertTrue(result["wait"])
+        self.assertEqual(len(request.await_args_list), 2)
+        self.assertNotIn("sensitive_warning", state["media"][0])
+        with patch.object(posting, "x_token", return_value="tok"), patch.object(net, "request", side_effect=[
+                net.Resp(200, body='{"data":{"id":"media-1"}}'), net.Resp(201, body='{"data":{"id":"123"}}')]) as request:
+            result = await posting.x_publish(None, {"id": 4}, target, state, {})
+        self.assertEqual(result["ext"], "x:123")
+        self.assertEqual([call.args[1] for call in request.await_args_list], [
+            "https://api.x.com/2/media/metadata", "https://api.x.com/2/tweets"])
+
     async def test_x_ready_video_is_marked_without_reupload(self):
         target = dict(self.target, adult="adult", ptype="video", cap={"text": "test", "x_warning": "adult_content"})
         state = {"media": [{"token": "one", "id": "video-1", "ready": True}]}
