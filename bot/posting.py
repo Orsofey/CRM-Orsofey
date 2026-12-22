@@ -666,6 +666,7 @@ X_WARNING_NAMES = {"other": "Деликатный контент", "adult_conten
                    "nudity": "Обнажённое тело", "graphic_violence": "Жестокий контент"}
 X_TRANSIENT_STATUSES = {429, 500, 502, 503, 504}
 X_METADATA_APIS = (X_API, "https://api.twitter.com/2/")
+X_METADATA_V1 = "https://upload.twitter.com/1.1/media/metadata/create.json"
 X_METADATA_ATTEMPTS = 20
 
 
@@ -781,7 +782,16 @@ async def x_mark_sensitive(media_id, warning: str, headers: dict, proxy=None) ->
         if actual is not None and not actual.get(warning):
             raise PostError("X: сервер не подтвердил предупреждение для медиа — пост не опубликован")
         return True
-    return False
+    r = await net.request("POST", X_METADATA_V1, headers=headers, proxy=proxy,
+                          json={"media_id": str(media_id), "sensitive_media_warning": flags})
+    if r.status in X_TRANSIENT_STATUSES:
+        log.warning("X v1.1 media metadata unavailable: status=%s request_id=%s", r.status,
+                    r.headers.get("x-request-id", ""))
+        return False
+    data = r.json() if isinstance(r.json(), dict) else {}
+    if not r.ok or data.get("errors"):
+        raise PostError(_x_human(r, "маркировка медиа v1.1"))
+    return True
 
 
 async def x_publish(db, acc: dict, t: dict, st: dict, s: dict, proxy=None) -> dict:
