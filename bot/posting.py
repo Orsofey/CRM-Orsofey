@@ -665,6 +665,8 @@ X_WARNINGS = ("other", "adult_content", "nudity", "graphic_violence")
 X_WARNING_NAMES = {"other": "Деликатный контент", "adult_content": "Контент для взрослых",
                    "nudity": "Обнажённое тело", "graphic_violence": "Жестокий контент"}
 X_TRANSIENT_STATUSES = {429, 500, 502, 503, 504}
+X_METADATA_APIS = (X_API, "https://api.twitter.com/2/")
+X_METADATA_ATTEMPTS = 20
 
 
 def _x_basic(s: dict) -> dict:
@@ -762,20 +764,24 @@ def x_sensitive_warning(t: dict) -> str:
 
 
 async def x_mark_sensitive(media_id, warning: str, headers: dict, proxy=None) -> bool:
-    """Ставим предупреждение самому файлу. False — X временно недоступен, повторить на следующем шаге."""
+    """Ставим предупреждение самому файлу. False — оба адреса X временно недоступны."""
     flags = {name: name == warning for name in X_WARNINGS}
-    r = await net.request("POST", X_API + "media/metadata", headers=headers, proxy=proxy,
-                          json={"id": str(media_id), "metadata": {"sensitive_media_warning": flags}})
-    if r.status in X_TRANSIENT_STATUSES:
-        return False
-    data = ((r.json() or {}).get("data") or {}) if isinstance(r.json(), dict) else {}
-    if not r.ok or not data.get("id"):
-        raise PostError(_x_human(r, "маркировка медиа"))
-    associated = data.get("associated_metadata") or {}
-    actual = associated.get("sensitive_media_warning")
-    if actual is not None and not actual.get(warning):
-        raise PostError("X: сервер не подтвердил предупреждение для медиа — пост не опубликован")
-    return True
+    payload = {"id": str(media_id), "metadata": {"sensitive_media_warning": flags}}
+    for base in X_METADATA_APIS:
+        r = await net.request("POST", base + "media/metadata", headers=headers, proxy=proxy, json=payload)
+        if r.status in X_TRANSIENT_STATUSES:
+            log.warning("X media metadata unavailable: status=%s request_id=%s", r.status,
+                        r.headers.get("x-request-id", ""))
+            continue
+        data = ((r.json() or {}).get("data") or {}) if isinstance(r.json(), dict) else {}
+        if not r.ok or not data.get("id"):
+            raise PostError(_x_human(r, "маркировка медиа"))
+        associated = data.get("associated_metadata") or {}
+        actual = associated.get("sensitive_media_warning")
+        if actual is not None and not actual.get(warning):
+            raise PostError("X: сервер не подтвердил предупреждение для медиа — пост не опубликован")
+        return True
+    return False
 
 
 async def x_publish(db, acc: dict, t: dict, st: dict, s: dict, proxy=None) -> dict:
@@ -830,7 +836,12 @@ async def x_publish(db, acc: dict, t: dict, st: dict, s: dict, proxy=None) -> di
                 m["ready"] = True
         if warning and m.get("sensitive_warning") != warning:
             if not await x_mark_sensitive(m["id"], warning, h, proxy):
+                attempts = int(m.get("sensitive_attempts") or 0) + 1
+                m["sensitive_attempts"] = attempts
+                if attempts >= X_METADATA_ATTEMPTS:
+                    raise PostError("X: маркировка медиа временно недоступна. Файл сохранён — повтори публикацию позже")
                 return {"wait": True}
+            m.pop("sensitive_attempts", None)
             m["sensitive_warning"] = warning
     cap = t["cap"]
     body = {"text": x_fit(cap.get("text", ""), cap.get("link", ""))}

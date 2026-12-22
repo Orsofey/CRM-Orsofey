@@ -121,10 +121,11 @@ class RatingTests(unittest.IsolatedAsyncioTestCase):
         state = {}
         with patch.object(posting, "x_token", return_value="tok"), patch.object(net, "request", side_effect=[
                 net.Resp(200, body='{"data":{"id":"media-1"}}'),
+                net.Resp(503, body='{"detail":"Service Unavailable"}'),
                 net.Resp(503, body='{"detail":"Service Unavailable"}')]) as request:
             result = await posting.x_publish(None, {"id": 4}, target, state, {})
         self.assertTrue(result["wait"])
-        self.assertEqual(len(request.await_args_list), 2)
+        self.assertEqual(len(request.await_args_list), 3)
         self.assertNotIn("sensitive_warning", state["media"][0])
         with patch.object(posting, "x_token", return_value="tok"), patch.object(net, "request", side_effect=[
                 net.Resp(200, body='{"data":{"id":"media-1"}}'), net.Resp(201, body='{"data":{"id":"123"}}')]) as request:
@@ -132,6 +133,18 @@ class RatingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["ext"], "x:123")
         self.assertEqual([call.args[1] for call in request.await_args_list], [
             "https://api.x.com/2/media/metadata", "https://api.x.com/2/tweets"])
+
+    async def test_x_metadata_uses_twitter_api_fallback(self):
+        target = dict(self.target, ptype="image", cap={"text": "test", "x_warning": "other"})
+        with patch.object(posting, "x_token", return_value="tok"), patch.object(net, "request", side_effect=[
+                net.Resp(200, body='{"data":{"id":"media-1"}}'),
+                net.Resp(503, body='{"detail":"Service Unavailable"}'),
+                net.Resp(200, body='{"data":{"id":"media-1"}}'),
+                net.Resp(201, body='{"data":{"id":"123"}}')]) as request:
+            result = await posting.x_publish(None, {"id": 4}, target, {}, {})
+        self.assertEqual(result["ext"], "x:123")
+        self.assertEqual(request.await_args_list[1].args[1], "https://api.x.com/2/media/metadata")
+        self.assertEqual(request.await_args_list[2].args[1], "https://api.twitter.com/2/media/metadata")
 
     async def test_x_ready_video_is_marked_without_reupload(self):
         target = dict(self.target, adult="adult", ptype="video", cap={"text": "test", "x_warning": "adult_content"})
