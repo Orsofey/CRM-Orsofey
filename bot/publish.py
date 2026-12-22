@@ -59,7 +59,7 @@ NOTES = {("yt", "image"): "пост в «Сообществе»", ("yt", "text")
 ADULT = {
     "yt": None, "tt": None, "ig": None, "vk": None, "pn": None,
     "tg": "только в отдельный канал для 18+ (Настройки → Публикация в Telegram), медиа под спойлером",
-    "x": "перед публикацией включи «Отметить медиа как чувствительное»",
+    "x": "CRM применяет выбранное предупреждение к каждому медиа через API X",
     "bs": "CRM ставит метку контента 18+ (Bluesky скроет пост от тех, кто не включил 18+)",
     "dc": "только в каналы Discord, отмеченные как 18+ (⚙ у аккаунта), файлы — под спойлером",
     "fa": "выбери рейтинг Mature или Adult при загрузке",
@@ -139,7 +139,7 @@ def make_codes(plats: list, ptype: str, short: bool, pid) -> dict:
 
 
 def build_captions(title: str, text: str, keyword: str, codes: dict, with_bot: bool = True, ptype: str = "video",
-                   tags: str = "") -> dict:
+                   tags: str = "", source: str = "") -> dict:
     """Подписи под каждую соцсеть: где ссылки кликаются — ссылка с меткой, где нет — кодовое слово.
     with_bot=False — CRM друга (своего бота нет): подписи без ссылок и призывов в бота."""
     text = (text or "").strip()
@@ -161,7 +161,7 @@ def build_captions(title: str, text: str, keyword: str, codes: dict, with_bot: b
                 out[p]["text"] = combined
             if p == "yt" and ptype == "video":
                 out[p]["title"] = head[:100 if p == "yt" else 128]
-            _extra(out, p, title, combined if p == "bs" else text, head, "", tags)
+            _extra(out, p, title, combined if p == "bs" else text, head, "", tags, source)
         return out
     kw = (keyword or "").strip().upper()
     gift_kw = (f"🎁 Напиши боту слово «{kw}» — пришлю подарок. Бот — по ссылке в профиле." if kw
@@ -190,11 +190,11 @@ def build_captions(title: str, text: str, keyword: str, codes: dict, with_bot: b
         elif p == "pt":
             out[p] = {"title": head[:200], "text": f"{text}\n\n🎁 Подарок: {link}".strip()}
         else:
-            _extra(out, p, title, combined if p == "bs" else text, head, link, tags)
+            _extra(out, p, title, combined if p == "bs" else text, head, link, tags, source)
     return out
 
 
-def _extra(out: dict, p: str, title: str, text: str, head: str, link: str, tags: str):
+def _extra(out: dict, p: str, title: str, text: str, head: str, link: str, tags: str, source: str = ""):
     """Подписи для Bluesky, Pinterest, Discord, Fur Affinity, e621, SubscribeStar."""
     gift = f"\n\n🎁 {link}" if link else ""
     if p == "bs":
@@ -208,9 +208,17 @@ def _extra(out: dict, p: str, title: str, text: str, head: str, link: str, tags:
     elif p == "fa":
         out[p] = {"title": head[:120], "text": f"{text}{gift}".strip(), "tags": tags}
     elif p == "e6":
-        out[p] = {"text": text or head, "tags": tags}       # e621 запрещает рекламу — без ссылки на бота
+        out[p] = {"text": text or head, "tags": tags, "source": source}  # e621 запрещает рекламу — без ссылки на бота
     elif p == "ss":
         out[p] = {"title": head[:200], "text": f"{text}{gift}".strip()}
+
+
+def set_custom_link(caps: dict, link: str):
+    """Общая дополнительная ссылка; в предпросмотре и при отправке она применяется к каждой цели отдельно."""
+    if link:
+        for p, cap in caps.items():
+            if p != "e6":
+                cap["link"] = link
 
 
 def _h(s: str) -> str:
@@ -316,22 +324,32 @@ async def create_post(db, data: dict) -> int:
                          (" (для 18+ доступны не все — смотри пометки)" if adult else ""))
     tags = re.sub(r"\s+", " ", str(data.get("tags") or "").replace(",", " ")).strip()[:1000]
     source = str(data.get("source") or "").strip()[:500]
+    link = str(data.get("link") or "").strip()[:500]
+    if link and not re.fullmatch(r"https?://[^\s/]+(?:/\S*)?", link):
+        raise ValueError("Укажи общую ссылку с http:// или https://")
+    overrides = data.get("captions") or {}
+    if not isinstance(overrides, dict):
+        raise ValueError("Параметры соцсетей имеют неверный формат")
     if "e6" in plats:
         from . import networks
         if data.get("e6_rating") != networks.e6_rating(adult):
             raise ValueError("Подтверди рейтинг e621 для всех вложений")
         try:
-            override = (data.get("captions") or {}).get("e6") or {}
-            networks.e6_check(files, override.get("tags") or tags, source)
+            override = overrides.get("e6") or {}
+            networks.e6_check(files, override.get("tags") or tags, override.get("source", source))
         except networks.NetError as exc:
             raise ValueError(str(exc)) from exc
-    x_ids = []
-    if "x" in plats and adult and files and auto.get("x"):
-        if data.get("x_sensitive") is not True:
-            raise ValueError("X: сначала включи маркировку деликатных медиа в профиле и подтверди её")
-        x_ids = [a["id"] for a in await social.publish_accounts(db, "x")]
+    x_warning = ""
+    if "x" in plats and adult and files:
+        from . import posting
+        x_warning = str((overrides.get("x") or {}).get("x_warning") or data.get("x_warning") or
+                        ("adult_content" if adult == "adult" else "other"))
+        if x_warning not in posting.X_WARNINGS:
+            raise ValueError("X: выбери допустимый тип предупреждения для медиа")
     title, text = str(data.get("title") or "").strip()[:200], str(data.get("text") or "").strip()[:5000]
-    if not (title or text):
+    custom_text = any(str((overrides.get(p) or {}).get("title") or (overrides.get(p) or {}).get("text") or "").strip()
+                      for p in plats if isinstance(overrides.get(p), dict))
+    if not (title or text or custom_text):
         raise ValueError("Напиши название или текст")
     kw = re.sub(r"[^\wА-ЯЁа-яё]", "", str(data.get("keyword") or "")).upper()[:30]
     dur = data.get("duration")
@@ -411,16 +429,25 @@ async def create_post(db, data: dict) -> int:
     pid = cur.lastrowid
     codes = make_codes(plats, ptype, short, pid)
     with_bot = not await dbm.get_setting(db, "ws_owner", "")
-    caps = build_captions(title, text, kw, codes, with_bot, ptype, tags)
-    for p, c in (data.get("captions") or {}).items():          # подписи, поправленные вручную
+    caps = build_captions(title, text, kw, codes, with_bot, ptype, tags, source)
+    set_custom_link(caps, link)
+    for p, c in overrides.items():          # параметры, изменённые отдельно для соцсети
         if p in caps and isinstance(c, dict):
-            caps[p].update({k: str(v) for k, v in c.items() if k in ("title", "text", "tags", "link")})
+            fields = ("title", "text", "tags", "x_warning") + (("source",) if p == "e6" else ("link",))
+            caps[p].update({k: str(v)[:5000] for k, v in c.items() if k in fields})
+            for key in ("link", "source"):
+                value = caps[p].get(key, "")
+                if value and not re.fullmatch(r"https?://[^\s/]+(?:/\S*)?", value):
+                    raise ValueError(f"{PLATFORMS[p]['name']}: укажи ссылку с http:// или https://")
             old = c.get("previewCode")
             if with_bot and old and re.fullmatch(r"[a-zA-Z0-9_]+_p\d+", old):
                 caps[p]["text"] = re.sub(re.escape(bot_link(old)) + r"(?![\w-])",
                                          lambda _: bot_link(codes[p]), caps[p]["text"])
-    if x_ids:
-        caps["x"]["sensitive_accounts"] = x_ids
+    for p, cap in caps.items():
+        if p not in ("x", "pn") and cap.get("link") and cap["link"] not in cap.get("text", ""):
+            cap["text"] = (cap.get("text", "") + "\n" + cap["link"]).strip()
+    if x_warning:
+        caps["x"]["x_warning"] = x_warning
     if "tt" in caps and auto.get("tt"):
         caps["tt"]["tt_options"] = choice
     for p in plats:
@@ -1145,6 +1172,12 @@ async def notify_manual(db, bot):
                     if cap.get("tags"):
                         await bot.send_message(a, f"{t['name']} — ключевые слова:")
                         await bot.send_message(a, cap["tags"])
+                    if cap.get("link"):
+                        await bot.send_message(a, f"{t['name']} — ссылка:")
+                        await bot.send_message(a, cap["link"], disable_web_page_preview=True)
+                    if cap.get("source"):
+                        await bot.send_message(a, f"{t['name']} — Source:")
+                        await bot.send_message(a, cap["source"], disable_web_page_preview=True)
                     if p.get("adult") and ADULT.get(t["platform"]):
                         await bot.send_message(a, f"🔞 {t['name']}: {ADULT[t['platform']]}")
             except Exception as e:

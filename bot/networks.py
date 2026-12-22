@@ -6,7 +6,7 @@ Fur Affinity — у сайта нет API: статистика через FAExp
 e621 — имя + API-ключ (OAuth у сайта нет); загрузка работ с тегами и рейтингом, избранное и комментарии.
 SubscribeStar — одной кнопкой (OAuth); подписчики по API, посты — вручную (API публикации у сайта нет).
 """
-import base64, datetime as dt, json, logging, re, secrets
+import asyncio, base64, datetime as dt, json, logging, os, re, secrets, time
 from urllib.parse import urlencode
 from . import db as dbm, net
 from .config import cfg
@@ -482,6 +482,19 @@ async def fa_sync(db, acc: dict, s: dict, proxy=None, with_stats: int = 25) -> d
 
 # ================================================================== e621
 E6 = "https://e621.net"
+E6_LOCK = asyncio.Lock()
+E6_NEXT = 0.0
+
+
+async def _e6_request(method: str, url: str, **kwargs):
+    """Один запрос в секунду на длительной серии — требование API e621."""
+    global E6_NEXT
+    async with E6_LOCK:
+        delay = E6_NEXT - time.monotonic()
+        if delay > 0:
+            await asyncio.sleep(delay)
+        E6_NEXT = time.monotonic() + 1.05
+        return await net.request(method, url, **kwargs)
 
 
 def _e6_headers(d: dict) -> dict:
@@ -495,7 +508,7 @@ async def e6_connect(db, user: str, api_key: str, proxy=None) -> dict:
     if not user or not api_key:
         raise NetError("Нужны имя на e621 и API-ключ (Аккаунт → Manage API Access)")
     d = {"user": user, "api_key": api_key.strip(), "artist": user.lower()}
-    r = await net.request("GET", E6 + "/posts.json", params={"tags": f"user:{user}", "limit": 1}, headers=_e6_headers(d), proxy=proxy)
+    r = await _e6_request("GET", E6 + "/posts.json", params={"tags": f"user:{user}", "limit": 1}, headers=_e6_headers(d), proxy=proxy)
     if r.status in (401, 403):
         raise NetError("e621: имя или API-ключ не подходят")
     if not r.ok:
@@ -506,7 +519,7 @@ async def e6_connect(db, user: str, api_key: str, proxy=None) -> dict:
 async def e6_sync(db, acc: dict, proxy=None) -> dict:
     from . import social
     d = acc["data"]
-    r = await net.request("GET", E6 + "/posts.json", params={"tags": f"user:{d['user']}", "limit": 200}, headers=_e6_headers(d), proxy=proxy)
+    r = await _e6_request("GET", E6 + "/posts.json", params={"tags": f"user:{d['user']}", "limit": 200}, headers=_e6_headers(d), proxy=proxy)
     if not r.ok:
         raise NetError("e621: имя или API-ключ не подходят" if r.status in (401, 403) else f"e621 недоступен ({r.status})")
     items = []
@@ -566,13 +579,33 @@ def e6_check(files, tags, source):
     e6_tags(tags)
     if source and not re.fullmatch(r"https?://[^\s/]+(?:/\S*)?", source):
         raise NetError("e621: укажи ссылку на оригинал работы или оставь поле пустым")
-    return [e6_mime(f) for f in files]
+    types = [e6_mime(f) for f in files]
+    for f, mime in zip(files, types):
+        width, height = _int(f.get("width")), _int(f.get("height"))
+        animated = mime == "image/gif"
+        if mime.startswith("image/"):
+            try:
+                from PIL import Image
+                with Image.open(f["path"]) as im:
+                    width, height = im.size
+                    animated = animated or (mime == "image/png" and bool(getattr(im, "is_animated", False)))
+            except Exception as exc:
+                raise NetError("e621: не удалось прочитать изображение. Загрузи оригинал ещё раз") from exc
+        if width and height and (min(width, height) < 256 or max(width, height) > 15000):
+            raise NetError(f"e621: стороны файла — от 256 до 15000 px, у «{f.get('name') or 'вложения'}» {width}×{height}")
+        size = _int(f.get("size")) or os.path.getsize(f["path"])
+        limit = 20 if animated else 100
+        if size > limit * 1024 * 1024:
+            kind = "GIF/APNG" if animated else "файла"
+            raise NetError(f"e621: максимум для {kind} — {limit} МиБ")
+    return types
 
 
 async def e6_publish(db, acc: dict, t: dict, state: dict, proxy=None) -> dict:
     d = acc["data"]
     headers = _e6_headers(d)
-    files, source = t["flist"], t.get("source") or ""
+    files = t["flist"]
+    source = t["cap"].get("source", t.get("source") or "")
     rating = e6_rating(t.get("adult", ""))
     raw = t.get("tags") or ""
     types = e6_check(files, raw, source)
@@ -585,16 +618,18 @@ async def e6_publish(db, acc: dict, t: dict, state: dict, proxy=None) -> dict:
             continue
         if token in pending:
             item = pending[token]
-            r = await net.request("GET", E6 + "/uploads/" + item["id"] + ".json", headers=headers, proxy=proxy)
+            r = await _e6_request("GET", E6 + "/uploads/" + item["id"] + ".json", headers=headers, proxy=proxy)
         else:
             data = {"upload[tag_string]": " ".join(tags), "upload[rating]": rating,
                     "upload[source]": source, "upload[description]": (t["cap"].get("text") or "")[:5000]}
-            r = await net.request("POST", E6 + "/uploads.json", data=data, headers=headers, proxy=proxy, timeout=600,
+            r = await _e6_request("POST", E6 + "/uploads.json", data=data, headers=headers, proxy=proxy, timeout=600,
                                   files=[("upload[file]", f["name"], f["path"], mime)])
         j = r.json()
         if not isinstance(j, dict):
             j = {}
         status = str(j.get("status") or "")
+        if r.status in (429, 503):
+            return {"wait": True}
         if j.get("reason") == "duplicate" or status.startswith("duplicate") or j.get("duplicate_post_id"):
             pending.pop(token, None)
             raise NetError("e621: этот файл уже есть на сайте. Новая публикация не создана")

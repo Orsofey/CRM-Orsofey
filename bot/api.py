@@ -336,9 +336,10 @@ async def handle(db, ctx: Ctx, method: str, path: str, q: dict, body: dict) -> t
         plats = [p for p in publish.ORDER if p in (body.get("platforms") or []) and p in publish.support(ptype)]
         codes = publish.make_codes(plats, ptype, short, nid)
         kw = str(body.get("keyword") or "").upper()
-        return 200, {"captions": publish.build_captions(str(body.get("title") or ""), str(body.get("text") or ""), kw, codes,
-                                                        ctx.is_main, ptype, str(body.get("tags") or "")),
-                     "codes": codes, "short": short}
+        caps = publish.build_captions(str(body.get("title") or ""), str(body.get("text") or ""), kw, codes,
+                                      ctx.is_main, ptype, str(body.get("tags") or ""), str(body.get("source") or ""))
+        publish.set_custom_link(caps, str(body.get("link") or "").strip()[:500])
+        return 200, {"captions": caps, "codes": codes, "short": short}
     if method == "POST" and path == "/api/post":
         try:
             pid = await publish.create_post(db, body)

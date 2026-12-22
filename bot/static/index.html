@@ -1993,7 +1993,7 @@ for(const event of ["dragover","drop"])document.addEventListener(event,e=>{
 });
 async function postForm(draft=null){
   const d = S.pubmeta;
-  const F = {ptype:"video", files:[], platforms:new Set(d.default_platforms), captions:null, codes:{}, kind:null, meta:{}, prevTab:null, adult:""};
+  const F = {ptype:"video", files:[], platforms:new Set(d.default_platforms), captions:null, baseCaptions:null, codes:{}, kind:null, meta:{}, prevTab:null, editTab:null, adult:"", custom:false};
   let names = {}, pinProfiles=[], pinLive=false;
   try{ const so = await api("/api/social");
     pinProfiles=(so.pn?.accounts||[]).filter(a=>a.publish!==false);
@@ -2020,26 +2020,34 @@ async function postForm(draft=null){
       <div class="prog" id="fprog" style="display:none"><i></i></div><div class="muted" id="fstat" style="font-size:13px"></div>
       <div class="seg mt8" id="fkind" style="display:none"><button data-kind="short">Шортс / Reels</button><button data-kind="long">Длинное видео</button></div>
     </div>
-    <div class="blk"><div class="lbl" id="ftextlbl">2. Текст</div>
-      <input class="field" id="ftitle" placeholder="Заголовок публикации" maxlength="100">
-      <div class="hint">Общий текст для всех сетей. Для оформления отдельной версии нажми «Форматирование» под превью.</div><textarea class="field mt8" id="ftext" placeholder="Текст — один на все соцсети" rows="4"></textarea>
-      <div class="row mt8" ${S.meta.ws_main?"":'style="display:none"'}><input class="field" id="fkw" placeholder="Кодовое слово, например АГЕНТ" style="flex:1" maxlength="30"><button class="btn ghost small" id="fkwgen">Придумать</button></div>
-      <div class="muted" style="font-size:12.5px;margin-top:4px;${S.meta.ws_main?"":"display:none"}">Слово попадёт в подпись Instagram: «напиши боту АГЕНТ». Ссылки с метками в YouTube, VK, X и Telegram CRM поставит сама.</div>
+    <div class="blk"><div class="lbl" id="ftextlbl">2. Параметры поста</div>
+      <div class="seg wrap" id="fparammode"><button data-pmode="global" class="on">Одинаково для всех</button><button data-pmode="custom">По соцсетям</button></div>
+      <div id="fglobalparams" class="mt8">
+        <input class="field" id="ftitle" placeholder="Заголовок публикации" maxlength="100">
+        <div class="hint">Один текст и одни параметры для всех выбранных соцсетей</div><textarea class="field mt8" id="ftext" placeholder="Текст — один на все соцсети" rows="4"></textarea>
+        <label class="f" for="flink">Общая ссылка (необязательно)</label><input class="field" type="url" id="flink" placeholder="https://example.com">
+        <div class="row mt8" ${S.meta.ws_main?"":'style="display:none"'}><input class="field" id="fkw" placeholder="Кодовое слово, например АГЕНТ" style="flex:1" maxlength="30"><button class="btn ghost small" id="fkwgen">Придумать</button></div>
+        <div class="muted" style="font-size:12.5px;margin-top:4px;${S.meta.ws_main?"":"display:none"}">Слово попадёт в подпись Instagram: «напиши боту АГЕНТ». Ссылки с метками в YouTube, VK, X и Telegram CRM поставит сама.</div>
+      </div>
+      <div id="fcustomparams" class="mt8" hidden>
+        <div class="hint">Выбери соцсеть и измени только её параметры. Остальные сохранят общие значения</div>
+        <div class="chips mt8" id="fcustomtabs"></div><div id="fcustomeditor" class="mt8"></div>
+      </div>
     </div>
     <div class="blk"><div class="lbl">🔞 Возрастная метка</div>
       <div class="seg wrap" id="fadult">${Object.entries(d.adult_levels||{"":"Без 18+"}).map(([k,n])=>`<button data-adult="${k}" class="${k===""?"on":""}">${esc(n)}</button>`).join("")}</div>
       <div class="muted" id="fadulthint" style="font-size:12.5px;margin-top:6px">Пост для всех. Если в посте есть откровенное — выбери 18+: CRM не отправит его туда, где за это банят, а где можно — поставит нужную метку.</div>
-      <input class="field mt8" id="ftags" placeholder="Теги через пробел: для e621, Fur Affinity (например: wolf male solo digital_media_(artwork))">
+      <div id="fglobalTags"><input class="field mt8" id="ftags" placeholder="Теги через пробел: для e621, Fur Affinity (например: wolf male solo digital_media_(artwork))"></div>
       <div id="e6Options" class="mt12" hidden>
-        <label class="f" for="fsource">Источник работы на e621</label>
-        <input class="field" type="url" id="fsource" placeholder="Ссылка на оригинал, если есть">
-        <div class="muted mt8">S — Safe · Q — Questionable · E — Explicit. Выбери возрастную метку выше по содержанию работы. Каждое вложение станет отдельным постом с общими тегами и рейтингом. Работы с разными рейтингами отправляй отдельно.</div>
+        <div id="fglobalE6Source"><label class="f" for="fsource">Source для e621</label>
+          <input class="field" type="url" id="fsource" placeholder="https://example.com/original"></div>
+        <div class="muted mt8">S — Safe · Q — Questionable · E — Explicit. Каждое вложение станет отдельным постом с выбранными тегами, Source и рейтингом. Работы с разными рейтингами отправляй отдельно</div>
         <label class="row mt8"><input type="checkbox" id="e6Confirm"><span id="e6Label"></span></label>
       </div>
       <div id="xOptions" class="mt12" hidden>
-        <a href="https://x.com/settings/your_tweets" target="_blank" rel="noopener">Открыть настройки публикаций X</a>
-        <div class="muted mt8">Маркировка действует на все медиа профиля. X решает, кому показывать предупреждение. CRM не может проверить настройку автоматически.</div>
-        <label class="row mt8"><input type="checkbox" id="xConfirm">Я включил отметку деликатных медиа во всех выбранных профилях X</label>
+        <label class="f" for="xWarning">Предупреждение для медиа X</label>
+        <select class="field" id="xWarning"><option value="other">Деликатный контент</option><option value="adult_content">Контент для взрослых</option><option value="nudity">Обнажённое тело</option><option value="graphic_violence">Жестокий контент</option></select>
+        <div class="muted mt8">CRM применит маркировку к каждому файлу через API X до публикации. Если X не подтвердит её, пост не уйдёт без предупреждения</div>
       </div>
     </div>
     <div class="blk"><div class="lbl" id="fplatlbl">3. Куда</div><div class="hint">По умолчанию доступны только прямые отправки. Серые площадки не получат пост.</div><div class="pgrid" id="fplats"></div>
@@ -2069,7 +2077,6 @@ async function postForm(draft=null){
     </div>
     <div class="blk"><div class="lbl" id="fprevlbl">5. Как это будет выглядеть</div>
       <div class="chips" id="fprevtabs"></div><div id="fpreview" class="pvwrap"></div>
-      <details class="mt8" id="fcapsd"><summary>Форматирование и текст по соцсетям</summary><div class="hint">Выдели текст и выбери стиль. Изменённая версия больше не зависит от общего текста.</div><div id="fcaps" class="mt8"></div></details>
     </div>
     <div class="row mt12"><span class="muted" id="draftStatus">Автосохранение в этом браузере</span><button class="btn small ghost" id="saveDraft">В черновики</button></div><div id="fsummary" class="mt12" aria-live="polite"></div><button class="btn big mt12" id="fgo" style="width:100%" disabled></button>
     <div class="muted" id="ferr" style="color:var(--bad);font-size:13px;margin-top:6px"></div>`);
@@ -2140,7 +2147,8 @@ async function postForm(draft=null){
   ttPanel.onchange=()=>{$("#ttBrands").hidden=!$("#ttAd").checked;$("#ttPolicy").hidden=!ttChoice().partner;upd()};
   $("#manualMode").onchange=()=>{F.platforms=new Set([...F.platforms].filter(direct));renderPlats();refreshCaps();renderPreview();upd()};
   const upd = () => {
-    const b = $("#fgo"), hasText = $("#ftitle").value.trim() || $("#ftext").value.trim();
+    const b = $("#fgo"), commonText=$("#ftitle").value.trim() || $("#ftext").value.trim();
+    const hasText=commonText||(F.custom&&Object.values(F.captions||{}).some(c=>(c.title||c.text||"").trim()));
     const needMedia = F.ptype !== "text" && !F.files.some(f=>f.token);
     const needPin=plats().includes("pn")&&d.auto.pn&&(!pinProfile.value||!pinBoard.value);
     b.disabled = !!ttProblem() || needPin || needMedia || F.files.some(f=>f.error) || uploading() || !plats().length || !hasText;
@@ -2156,9 +2164,13 @@ async function postForm(draft=null){
       return `<button class="ptog ${m && F.platforms.has(k)?"on":""} ${m?"":"off"}" aria-pressed="${selected.includes(k)}" data-pt="${k}" ${m?"":"disabled"} title="${esc(m && F.adult && d.adult[k] ? d.adult[k] : "")}"><b>${pic(k,"sm")}${PUB[k]}</b><span>${m ? m + (note(k)?` · ${note(k)}`:"") + (F.adult && d.adult[k] ? " · 🔞 с меткой" : "") : esc(why)}</span></button>`; }).join("");
     $("#e6Options").hidden = !selected.includes("e6");
     $("#e6Label").textContent = "Подтверждаю рейтинг " + (F.adult==="adult"?"E · Explicit":F.adult==="mature"?"Q · Questionable":"S · Safe") + " для всех вложений e621";
-    $("#xOptions").hidden = !(F.adult && F.ptype!=="text" && selected.includes("x"));
-    if($("#xOptions").hidden) $("#xConfirm").checked=false;
+    $("#fglobalTags").hidden = F.custom;
+    $("#fglobalE6Source").hidden = F.custom;
+    $("#fglobalparams").hidden = F.custom;
+    $("#fcustomparams").hidden = !F.custom;
+    $("#xOptions").hidden = F.custom || !(F.adult && F.ptype!=="text" && selected.includes("x"));
     if($("#e6Options").hidden) $("#e6Confirm").checked=false;
+    drawCapEditors();
     sh.querySelectorAll("[data-pt]").forEach(b=>b.onclick=()=>{ const k=b.dataset.pt; F.platforms.has(k)?F.platforms.delete(k):F.platforms.add(k); renderPlats(); refreshCaps(); renderPreview(); upd(); });
   };
   const setType = t => {
@@ -2176,11 +2188,22 @@ async function postForm(draft=null){
     renderPlats(); refreshCaps(); upd();
   };
   sh.querySelectorAll("[data-ptype]").forEach(b=>b.onclick=()=>{if(F.ptype!==b.dataset.ptype)setType(b.dataset.ptype)});
-  sh.querySelectorAll("[data-adult]").forEach(b=>b.onclick=()=>{ $("#e6Confirm").checked=$("#xConfirm").checked=false; F.adult = b.dataset.adult; sh.querySelectorAll("[data-adult]").forEach(x=>x.classList.toggle("on", x===b));
-    $("#fadulthint").innerHTML = F.adult ? "Пост 18+: <b>YouTube, TikTok, Instagram, VK и Pinterest</b> отключены — там за это банят. Telegram — только в отдельный канал 18+, Discord — только в каналы с отметкой 18+, Bluesky и e621 получат метку, в X проверь маркировку медиа до отправки."
+  sh.querySelectorAll("[data-adult]").forEach(b=>b.onclick=()=>{ $("#e6Confirm").checked=false; F.adult = b.dataset.adult; sh.querySelectorAll("[data-adult]").forEach(x=>x.classList.toggle("on", x===b));
+    const warning=F.adult==="adult"?"adult_content":"other";
+    $("#xWarning").value=warning;
+    for(const c of Object.values(F.captions||{}))c.x_warning=warning;
+    for(const c of Object.values(F.baseCaptions||{}))c.x_warning=warning;
+    $("#fadulthint").innerHTML = F.adult ? "Пост 18+: <b>YouTube, TikTok, Instagram, VK и Pinterest</b> отключены — там за это банят. Telegram — только в отдельный канал 18+, Discord — только в каналы с отметкой 18+, Bluesky и e621 получат метку, X — выбранное предупреждение для каждого медиа."
       : "Пост для всех. Если в посте есть откровенное — выбери 18+: CRM не отправит его туда, где за это банят, а где можно — поставит нужную метку.";
     renderPlats(); refreshCaps(); renderPreview(); upd(); });
+  sh.querySelectorAll("[data-pmode]").forEach(b=>b.onclick=()=>{
+    F.custom=b.dataset.pmode==="custom";
+    sh.querySelectorAll("[data-pmode]").forEach(x=>x.classList.toggle("on",x===b));
+    renderPlats(); refreshCaps(); renderPreview(); upd();
+  });
+  $("#xWarning").onchange=()=>renderPreview();
   $("#ftags").addEventListener("input", ()=>refreshCaps());
+  $("#fsource").addEventListener("input", ()=>refreshCaps());
   const setKind = k => { F.kind = k; $("#fkind").style.display = "inline-flex"; sh.querySelectorAll("[data-kind]").forEach(b=>b.classList.toggle("on", b.dataset.kind===k)); refreshCaps(); renderPreview(); };
   sh.querySelectorAll("[data-kind]").forEach(b=>b.onclick=()=>setKind(b.dataset.kind));
   let activeMedia=0;
@@ -2270,7 +2293,7 @@ async function postForm(draft=null){
   bindDrop(field,list=>receive(list));
   $("#fkwgen").onclick = () => { const w = (($("#ftitle").value||$("#ftext").value).match(/[A-Za-zА-Яа-яЁё]{4,}/g)||["ПОДАРОК"]); const pick = w.find(x=>x.length<=10)||w[0];
     $("#fkw").value = pick.toUpperCase().slice(0,10) + (Math.floor(Math.random()*90)+10); refreshCaps(); };
-  ["ftitle","ftext","fkw"].forEach(id=>$("#"+id).addEventListener("input",()=>{ refreshCaps(); upd(); }));
+  ["ftitle","ftext","fkw","flink"].forEach(id=>$("#"+id).addEventListener("input",()=>{ refreshCaps(); upd(); }));
   sh.querySelectorAll("[data-when]").forEach(b=>b.onclick=()=>{ S.when=b.dataset.when; sh.querySelectorAll("[data-when]").forEach(x=>x.classList.toggle("on",x===b));
     $("#fat").style.display = S.when==="later"?"block":"none"; if (S.when==="later" && !$("#fat").value){ const t=new Date(Date.now()+3600e3); t.setMinutes(0); $("#fat").value=new Date(t-t.getTimezoneOffset()*6e4).toISOString().slice(0,16);} upd(); });
   // подписи с сервера (метки, ссылки, кодовое слово) — с задержкой, чтобы не дёргать сервер на каждую букву
@@ -2279,25 +2302,52 @@ async function postForm(draft=null){
     if(!field.isConnected)return;
     const f0 = F.files[0]||{};
     try{ const r = await api("/api/post/preview", {ptype:F.ptype, title:$("#ftitle").value, text:$("#ftext").value, keyword:$("#fkw").value, tags:$("#ftags").value,
-        platforms:plats(), kind:F.kind, width:f0.width, height:f0.height, duration:F.meta.duration});
+        source:$("#fsource").value, link:$("#flink").value, platforms:plats(), kind:F.kind, width:f0.width, height:f0.height, duration:F.meta.duration});
       if(!field.isConnected||rev!==revision)return;
+      const warning=F.adult==="adult"?"adult_content":"other";
+      const fresh=Object.fromEntries(Object.entries(r.captions).map(([k,c])=>[k,{...c,x_warning:c.x_warning||warning}]));
       const old = F.captions || {};
-      F.captions = Object.fromEntries(Object.entries(r.captions).map(([k,c]) => [k, old[k] && old[k]._edited ? old[k] : c]));
-      for(const [k,c] of Object.entries(old))if(c._edited)F.captions[k]=c;
-      F.codes = r.codes; if(!$("#fcaps").contains(document.activeElement))drawCapEditors(); renderPreview();
+      F.baseCaptions=fresh;
+      F.captions = Object.fromEntries(Object.entries(fresh).map(([k,c]) => [k, old[k] && old[k]._edited ? old[k] : c]));
+      F.codes = r.codes; if(!$("#fcustomeditor").contains(document.activeElement))drawCapEditors(); renderPreview();
     }catch(e){} }, 350); }
   function drawCapEditors(){
-    $("#fcaps").innerHTML = Object.entries(F.captions||{}).filter(([k])=>plats().includes(k)).map(([k,c])=>`<div class="capbox"><b>${PUB[k]}</b> <span class="code">${esc(F.codes[k]||"")}</span>${c._edited?` <span class="pill acc">изменено</span>`:""}
-      ${c.title!=null?`<input class="field mt8" data-cap="${k}" data-f="title" value="${esc(c.title)}">`:""}
-      <textarea class="field mt8" data-cap="${k}" data-f="text" rows="4">${esc(c.source??captionSource(k,c.text))}</textarea></div>`).join("");
-    $("#fcaps").querySelectorAll("textarea").forEach(el=>formatBar(el,el.dataset.cap));
-    $("#fcaps").querySelectorAll("[data-cap]").forEach(el=>el.oninput=()=>{
-      const k=el.dataset.cap,c=F.captions[k];
-      if(el.dataset.f==="text"){c.source=el.value;c.text=formatCaption(k,el.value)}
-      else c.title=el.value;
-      if(!c._edited)c.previewCode=F.codes[k];
-      c._edited=true;F.prevTab=k;renderPreview();
+    const tabs=$("#fcustomtabs"),box=$("#fcustomeditor");
+    if(!box)return;
+    if(!F.custom){tabs.innerHTML="";box.innerHTML="";return}
+    const ps=plats();
+    if(!ps.length){tabs.innerHTML="";box.innerHTML='<div class="muted">Сначала выбери соцсети</div>';return}
+    if(!ps.includes(F.editTab))F.editTab=ps[0];
+    tabs.innerHTML=ps.map(k=>`<button class="chip ${F.editTab===k?"on":""}" data-edit-net="${k}">${pic(k,"sm",0)}${PUB[k]}</button>`).join("");
+    tabs.querySelectorAll("[data-edit-net]").forEach(b=>b.onclick=()=>{F.editTab=b.dataset.editNet;drawCapEditors()});
+    const k=F.editTab, warning=F.adult==="adult"?"adult_content":"other";
+    const fallback={title:$("#ftitle").value,text:formatCaption(k,$("#ftext").value),tags:$("#ftags").value,source:$("#fsource").value,link:$("#flink").value,x_warning:warning};
+    const fresh=(F.baseCaptions||{})[k]||fallback;
+    F.captions??={};
+    const c=F.captions[k]||(F.captions[k]={...fresh});
+    c.x_warning??=warning;
+    const raw=c._sourceText??captionSource(k,c.text);
+    box.innerHTML=`<div class="capbox"><div class="row"><b>${pic(k,"sm")}${PUB[k]}</b>${c._edited?'<span class="pill acc">изменено</span>':""}<div class="spacer"></div><button class="btn small ghost" data-reset-cap>Сбросить</button></div>
+      ${c.title!=null?`<label class="f">Заголовок</label><input class="field" data-cap="${k}" data-f="title" value="${esc(c.title||"")}" maxlength="200">`:""}
+      <label class="f">Текст</label><textarea class="field" data-cap="${k}" data-f="text" rows="5">${esc(raw)}</textarea>
+      ${k!=="e6"?`<label class="f">Ссылка (необязательно)</label><input class="field" type="url" data-cap="${k}" data-f="link" value="${esc(c.link||"")}" placeholder="https://example.com">`:""}
+      ${["e6","fa"].includes(k)?`<label class="f">Теги</label><input class="field" data-cap="${k}" data-f="tags" value="${esc(c.tags||"")}" placeholder="solo fox digital_media_(artwork)">`:""}
+      ${k==="e6"?`<label class="f">Source</label><input class="field" type="url" data-cap="${k}" data-f="source" value="${esc(c.source||"")}" placeholder="https://example.com/original"><div class="hint">Ссылка на оригинал работы именно для e621</div>`:""}
+      ${k==="x"&&F.adult&&F.ptype!=="text"?`<label class="f">Предупреждение для медиа</label><select class="field" data-cap="${k}" data-f="x_warning"><option value="other">Деликатный контент</option><option value="adult_content">Контент для взрослых</option><option value="nudity">Обнажённое тело</option><option value="graphic_violence">Жестокий контент</option></select><div class="hint">CRM применит его к каждому файлу перед публикацией</div>`:""}
+    </div>`;
+    const select=box.querySelector('select[data-f="x_warning"]');if(select)select.value=c.x_warning;
+    box.querySelectorAll("textarea").forEach(el=>formatBar(el,el.dataset.cap));
+    box.querySelectorAll("[data-cap]").forEach(el=>el.oninput=()=>{
+      const key=el.dataset.cap,item=F.captions[key],fieldName=el.dataset.f;
+      if(fieldName==="text"){item._sourceText=el.value;item.text=formatCaption(key,el.value)}
+      else item[fieldName]=el.value;
+      if(!item._edited)item.previewCode=F.codes[key];
+      item._edited=true;F.prevTab=key;renderPreview();upd();
     });
+    box.querySelector("[data-reset-cap]").onclick=()=>{
+      F.captions[k]={...fresh,x_warning:warning};
+      F.prevTab=k;drawCapEditors();renderPreview();upd();save();
+    };
   }
   function renderPreview(){
     const ps = plats();
@@ -2305,13 +2355,14 @@ async function postForm(draft=null){
     if (!ps.includes(F.prevTab)) F.prevTab = ps[0];
     $("#fprevtabs").innerHTML = ps.map(p=>`<button class="chip ${F.prevTab===p?"on":""}" data-pv="${p}">${pic(p,"sm",0)}${PUB[p]}</button>`).join("");
     $("#fprevtabs").querySelectorAll("[data-pv]").forEach(b=>b.onclick=()=>{ F.prevTab=b.dataset.pv; renderPreview(); });
-    const cap = (F.captions||{})[F.prevTab] || {text:formatCaption(F.prevTab,$("#ftext").value), title:$("#ftitle").value};
-    $("#fpreview").innerHTML = F.ptype==="document"?`<div class="card">${F.prevTab==="dc"?discordPreview(cap.text):pvText(cap.text,{html:F.prevTab==="tg"})}<div class="mt8">📎 ${esc(F.files[0]?.name||"Документ")}</div></div>`:pvRender(F.prevTab, {cap, files:F.files, ptype:F.ptype, kind:F.kind, acc:ACC(F.prevTab), title:$("#ftitle").value, bot:S.meta.ws_main, adult:F.adult, tags:$("#ftags").value});
+    const captions=F.custom?F.captions:(F.baseCaptions||F.captions);
+    const cap={...((captions||{})[F.prevTab] || {text:formatCaption(F.prevTab,$("#ftext").value), title:$("#ftitle").value})};
+    if(cap.link&&!["x","pn"].includes(F.prevTab)&&!(cap.text||"").includes(cap.link))cap.text=((cap.text||"")+"\n"+cap.link).trim();
+    $("#fpreview").innerHTML = F.ptype==="document"?`<div class="card">${F.prevTab==="dc"?discordPreview(cap.text):pvText(cap.text,{html:F.prevTab==="tg"})}<div class="mt8">📎 ${esc(F.files[0]?.name||"Документ")}</div></div>`:pvRender(F.prevTab, {cap, files:F.files, ptype:F.ptype, kind:F.kind, acc:ACC(F.prevTab), title:$("#ftitle").value, bot:S.meta.ws_main, adult:F.adult, tags:cap.tags||$("#ftags").value, x_warning:cap.x_warning||$("#xWarning").value});
     $("#fpreview").querySelectorAll("video").forEach(v=>{v.controls=true;v.autoplay=false;v.pause()});
   }
   $("#fgo").onclick = async () => {
     if(!$("#e6Options").hidden && !$("#e6Confirm").checked) return toast("Подтверди рейтинг e621 в разделе возрастной метки");
-    if(!$("#xOptions").hidden && !$("#xConfirm").checked) return toast("Подтверди маркировку в настройках X");
     if(lost&&!confirm("Некоторые вложения не сохранены в черновике. Опубликовать текущий набор файлов?"))return;
     if(ttProblem())return toast(ttProblem());
     if(S.when==="later"&&!(new Date($("#fat").value).getTime()>Date.now()+30000)){
@@ -2321,9 +2372,10 @@ async function postForm(draft=null){
     const body = {direct_only:plats().every(direct),tt_options:ttSelected()?ttChoice():null,pn_account:pinProfile.value,pn_board:pinBoard.value,ptype:F.ptype, files:F.files.filter(f=>f.token).map(f=>({token:f.token, name:f.name, width:f.width, height:f.height})),
       title:$("#ftitle").value, text:$("#ftext").value, keyword:$("#fkw").value, platforms:plats().filter(p=>mode(p)), kind:F.kind, duration:F.meta.duration,
       adult:F.adult, e6_rating:$("#e6Confirm").checked?({adult:"e",mature:"q"}[F.adult]||"s"):null,
-      x_sensitive:$("#xConfirm").checked, tags:$("#ftags").value, source:$("#fsource").value};
+      x_warning:!F.custom&&F.adult&&F.ptype!=="text"?$("#xWarning").value:"", tags:$("#ftags").value, source:$("#fsource").value, link:$("#flink").value};
     if (S.when==="later") body.publish_at = Math.floor(new Date($("#fat").value).getTime()/1000);
-    if (F.captions) body.captions = Object.fromEntries(Object.entries(F.captions).filter(([k,c])=>c._edited&&body.platforms.includes(k)).map(([k,c])=>[k,{title:c.title,text:c.text,previewCode:c.previewCode}]));
+    if (F.custom&&F.captions) body.captions = Object.fromEntries(Object.entries(F.captions).filter(([k,c])=>c._edited&&body.platforms.includes(k)).map(([k,c])=>[k,{
+      ...(c.title!=null?{title:c.title}:{}),text:c.text,tags:c.tags,link:c.link,...(k==="e6"&&c.source!=null?{source:c.source}:{}),x_warning:c.x_warning,previewCode:c.previewCode}]));
     try{ const r = await api("/api/post", body); sent=true;if(last){try{removeDraft(last)}catch{toast("Не удалось удалить черновик")}} if(!field.isConnected||!sh.classList.contains("open")){drawDrafts();return}toast(S.when==="later"?"Запланировано":"Публикую"); closeSheet(); go("publish"); setTimeout(()=>openPost(r.id), 400); }
     catch(e){ $("#ferr").textContent = e.message; upd(); }
   };
@@ -2332,9 +2384,9 @@ async function postForm(draft=null){
   let starting=true, sent=false, saving=0, lost=false, last=draft;
   const save=()=>{
     if(starting||sent||!field.isConnected||!sh.classList.contains("open"))return;
-    const values=Object.fromEntries(["ftitle","ftext","fkw","ftags","fsource","fat","pinProfile","pinBoard"].map(id=>[id,$("#"+id).value]));
+    const values=Object.fromEntries(["ftitle","ftext","fkw","ftags","fsource","flink","fat","pinProfile","pinBoard","xWarning"].map(id=>[id,$("#"+id).value]));
     const files=F.files.map(f=>({key:f.key,name:f.name}));
-    const entry={manualMode:$("#manualMode").checked,id:draftId,time:Date.now(),values,files,ptype:F.ptype,kind:F.kind,adult:F.adult,when:S.when,platforms:[...F.platforms],prevTab:F.prevTab,
+    const entry={manualMode:$("#manualMode").checked,id:draftId,time:Date.now(),values,files,ptype:F.ptype,kind:F.kind,adult:F.adult,custom:F.custom,when:S.when,platforms:[...F.platforms],prevTab:F.prevTab,editTab:F.editTab,
       captions:Object.fromEntries(Object.entries(F.captions||{}).filter(([,c])=>c._edited))};
     try{
       localStorage.setItem(draftId,JSON.stringify(entry));
@@ -2352,7 +2404,7 @@ async function postForm(draft=null){
   };
   function saveBeforeClose(event){
     if(starting||sent||!field.isConnected)return;
-    if(!last&&!F.files.length&&!["ftitle","ftext","fkw","ftags","fsource","fat"].some(id=>$("#"+id).value.trim())
+    if(!last&&!F.files.length&&!["ftitle","ftext","fkw","ftags","fsource","flink","fat"].some(id=>$("#"+id).value.trim())
         && !Object.values(F.captions||{}).some(c=>c._edited))return;
     if(!save()){
       event.preventDefault();
@@ -2368,7 +2420,7 @@ async function postForm(draft=null){
   sh.addEventListener("beforeclose",saveBeforeClose);
   saveBtn.onclick=()=>{if(save()&&!lost)closeSheet()};
   const changed=e=>{
-    if(e.type==="click"&&!e.target.closest("[data-pt],[data-ptype],[data-adult],[data-kind],[data-when],[data-del],#fkwgen"))return;
+    if(e.type==="click"&&!e.target.closest("[data-pt],[data-ptype],[data-adult],[data-pmode],[data-edit-net],[data-kind],[data-when],[data-del],#fkwgen"))return;
     save();
   };
   for(const event of ["input","change","click"])sh.addEventListener(event,changed);
@@ -2377,7 +2429,11 @@ async function postForm(draft=null){
     $("#manualMode").checked=!!draft.manualMode;
     F.platforms=new Set(draft.platforms.filter(k=>d.order.includes(k)));
     F.captions=draft.captions;
+    for(const [k,c] of Object.entries(F.captions||{}))if(k!=="e6"&&c.source){c._sourceText=c.source;delete c.source}
     F.prevTab=draft.prevTab;
+    F.editTab=draft.editTab;
+    F.custom=!!draft.custom;
+    sh.querySelectorAll("[data-pmode]").forEach(b=>b.classList.toggle("on",(b.dataset.pmode==="custom")===F.custom));
     setType(draft.ptype);
     sh.querySelectorAll("[data-adult]").forEach(b=>{if(b.dataset.adult===draft.adult)b.click()});
     if(draft.when==="later")sh.querySelector('[data-when="later"]').click();
@@ -2447,7 +2503,8 @@ function pvMedia(files, cls="", max=10){
 function pvAva(name, cls=""){ return `<span class="pv-ava ${cls}">${esc((name||"?").replace(/^@/,"").slice(0,1).toUpperCase())}</span>`; }
 function pvRender(p, o){
   const {cap, files, ptype, kind, acc} = o;
-  const text = p==="tg"?pvPlain(cap.text||""):(cap.text||""), title = cap.title || o.title || "";
+  const baseText=p==="tg"?pvPlain(cap.text||""):(cap.text||"");
+  const text=p==="x"&&cap.link&&!baseText.includes(cap.link)?(baseText+"\n"+cap.link).trim():baseText, title = cap.title || o.title || "";
   const fullText=title&&text.split("\n")[0].trim()!==title.trim()?[title,text].filter(Boolean).join("\n\n"):text;
   const vertical = ptype==="video" ? kind!=="long" : files[0] && files[0].height > files[0].width;
   const count = (n, lim, label) => `<div class="pv-count ${n>lim?"over":""}">${n} / ${lim}${n>lim?` — ${label}`:""}</div>`;
@@ -2507,7 +2564,7 @@ function pvRender(p, o){
   if (p === "x"){
     return `<div class="pv pv-card pv-x"><div class="pv-row" style="align-items:flex-start">${pvAva(acc)}<div style="flex:1;min-width:0">
       <div><b>${esc(acc)}</b> <span class="pv-sub">@${esc(acc.toLowerCase().replace(/\s+/g,""))} · сейчас</span></div>
-      <div class="pv-body">${pvText(text)}</div><div class="${o.adult?"pv-blur":""}">${pvMedia(files, "r169", 4)}</div>${o.adult&&files.length?'<div class="pv-sub">Пример скрытия медиа. Видимость зависит от настроек X.</div>':""}
+      <div class="pv-body">${pvText(text)}</div><div class="${o.adult?"pv-blur":""}">${pvMedia(files, "r169", 4)}</div>${o.adult&&files.length?`<div class="pv-sub">${esc(({other:"Деликатный контент",adult_content:"Контент для взрослых",nudity:"Обнажённое тело",graphic_violence:"Жестокий контент"})[o.x_warning]||"Деликатный контент")} · CRM применит маркировку, видимость зависит от настроек зрителя</div>`:""}
       <div class="pv-row pv-icons">💬 <span>⟲</span> <span>♡</span> <span>📊</span></div></div></div>${count(text.length, 280, "без X Premium пост не уйдёт — сократи")}</div>`;
   }
   const blur = o.adult && ["tg","dc","bs"].includes(p) ? "pv-blur" : "";
@@ -2544,7 +2601,7 @@ function pvRender(p, o){
     return `<div class="pv pv-card pv-e6">${pvMedia(files.slice(0,1), "r11")}<div class="pv-row" style="margin-top:8px"><span class="pv-e6-rate ${r[1]}">Rating: ${r[0]}</span><span class="spacer"></span><span class="pv-sub">↑0 ♥0</span></div>
       <div class="pv-tags">${tags.length?tags.slice(0,40).map(t=>`<span>${esc(t)}</span>`).join(""):""}</div>
       <div class="pv-body">${pvClip(text, 300)}</div>${!tags.length?`<div class="pv-count over">Добавь точные теги работы, например вид, автора и персонажа</div>`:""}
-      <div class="pv-sub">Ссылки на бота нет — e621 запрещает рекламу</div></div>`;
+      ${cap.source?`<div class="pv-sub">Source: ${esc(cap.source)}</div>`:""}<div class="pv-sub">Ссылки на бота нет — e621 запрещает рекламу</div></div>`;
   }
   if (p === "ss"){
     return `<div class="pv pv-card pv-pt">${pvMedia(files, "r169", 4)}<div class="pv-pt-title">${esc(title||"Без названия")}</div>
@@ -2743,7 +2800,7 @@ const PUBA = {
        what:"Посты с текстом, фото и GIF CRM публикует на стену сообщества сама. Видео — если VK выдал приложению право «video».",
        how:`<ol style="margin:6px 0 0 18px;padding:0"><li>Открой <a href="https://id.vk.com/about/business/go" target="_blank" rel="noopener">id.vk.com → кабинет VK ID для бизнеса</a> → «Создать приложение» → платформа <b>Web</b>.</li><li>«Базовый домен» — ${esc(location.host)}, «Доверенный Redirect URL» — адрес ниже.</li><li>В «Доступах» включи <b>стену, фотографии, видео, документы, сообщества</b>. Эти доступы VK открывает после верификации бизнеса — ИП подходит (паспортные данные, проверка занимает время).</li><li>Право <b>«Видео»</b> VK выдаёт отдельно по заявке на devsupport@corp.vk.com. После одобрения заново войди через VK ID, чтобы обновить разрешения.</li><li>Скопируй сюда <b>ID приложения</b> (и «Защищённый ключ», если есть) → «Сохранить» → «Разрешить публикацию». Входи аккаунтом, который админ или редактор сообщества.</li></ol>`},
   x:  {plat:"x", btn:"Разрешить публикацию — войти через X", idLabel:"OAuth 2.0 Client ID", idField:"x_client_id", secField:"x_client_secret",
-       what:"Текст, до 4 фото, GIF или видео CRM публикует сама. Публикация через API у X платная — списывается с баланса кредитов в console.x.com.",
+       what:"Текст, до 4 фото, GIF или видео CRM публикует сама. Для 18+ выбранное предупреждение применяется к каждому медиа через API. Публикация через API у X платная — списывается с баланса кредитов в console.x.com.",
        how:`<ol style="margin:6px 0 0 18px;padding:0"><li>Открой <a href="https://console.x.com/" target="_blank" rel="noopener">console.x.com</a> → твоё приложение → <b>User authentication settings</b> → «Set up».</li><li>App permissions — <b>Read and write</b>; Type of App — <b>Web App</b>; Callback URI — адрес ниже; Website URL — ${esc(location.origin)}.</li><li>Сохрани и скопируй сюда <b>OAuth 2.0 Client ID</b> и <b>Client Secret</b> → «Сохранить» → «Разрешить публикацию».</li><li>X заблокирован в России — с хостинга нужен прокси (поле ниже).</li></ol>`},
 };
 function pubBlock(k, so){
@@ -2810,7 +2867,7 @@ function e6Block(so){
     ${blockHead("e621", d)}
     ${accList("e6", d)}
     <div class="row mt8" style="flex-wrap:wrap"><input class="field" id="e6user" placeholder="Имя на e621" style="flex:1;min-width:140px"><input class="field" id="e6key" type="password" autocomplete="off" placeholder="API-ключ" style="flex:1;min-width:140px"><button class="btn" id="e6add">Добавить</button></div>
-    <div class="muted" style="font-size:12.5px;margin-top:6px">Входа одной кнопкой у e621 нет — только имя и API-ключ (e621 → Account → Manage API Access → создать ключ). Публикует CRM сама: каждая работа — отдельный пост с твоими тегами и рейтингом (safe / questionable / explicit по метке 18+). Ссылку на бота CRM туда не ставит — e621 запрещает рекламу.</div>
+    <div class="muted" style="font-size:12.5px;margin-top:6px">Входа одной кнопкой у e621 нет — только имя и API-ключ (e621 → Account → Manage API Access → создать ключ). Публикует CRM сама: каждая работа — отдельный пост с твоими тегами, Source и рейтингом (safe / questionable / explicit по метке 18+). Ссылку на бота CRM туда не ставит — e621 запрещает рекламу.</div>
   </div>`;
 }
 function accSettings(k, a, v){

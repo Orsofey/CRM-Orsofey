@@ -4,7 +4,7 @@
   YouTube — вход через Google (OAuth, право youtube.upload). Видео и шортсы. Посты «Сообщества» API не публикует.
   TikTok  — тот же вход TikTok, но с правами Content Posting API (video.publish). Видео и фото-посты.
   VK      — вход через VK ID (права wall, photos, video, docs). Посты, фото, GIF; видео — если VK выдал приложению право video.
-  X       — вход через X (OAuth 2.0: tweet.write, media.write). Текст, фото, GIF, видео.
+  X       — вход через X (OAuth 2.0: tweet.write, media). Текст, фото, GIF, видео и предупреждения для медиа.
   Fur Affinity — API нет; загрузка как из браузера по cookie аккаунта (то же делают PostyBirb и аналоги).
 
 Функции *_publish(db, acc, t, st, s, proxy) вызываются из publish._publish_multi для каждого аккаунта:
@@ -659,8 +659,11 @@ async def vk_story_publish(db, acc: dict, t: dict, st: dict, s: dict, proxy=None
 # ================================================================== X (OAuth 2.0 с PKCE)
 X_AUTH = "https://x.com/i/oauth2/authorize"
 X_API = "https://api.x.com/2/"
-X_SCOPES = "tweet.read tweet.write users.read media.write offline.access"
+X_SCOPES = "tweet.read tweet.write users.read media offline.access"
 X_CHUNK = 4 * 1024 * 1024
+X_WARNINGS = ("other", "adult_content", "nudity", "graphic_violence")
+X_WARNING_NAMES = {"other": "Деликатный контент", "adult_content": "Контент для взрослых",
+                   "nudity": "Обнажённое тело", "graphic_violence": "Жестокий контент"}
 
 
 def _x_basic(s: dict) -> dict:
@@ -747,9 +750,32 @@ def x_fit(text: str, link: str = "", limit: int = 280) -> str:
     return text
 
 
+def x_sensitive_warning(t: dict) -> str:
+    """Категория предупреждения для медиа. Пусто — обычная публикация без предупреждения."""
+    if not t.get("adult") or t["ptype"] == "text":
+        return ""
+    warning = t["cap"].get("x_warning") or ("adult_content" if t["adult"] == "adult" else "other")
+    if warning not in X_WARNINGS:
+        raise PostError("X: выбери допустимый тип предупреждения для медиа")
+    return warning
+
+
+async def x_mark_sensitive(media_id, warning: str, headers: dict, proxy=None):
+    """Ставим предупреждение самому файлу до создания поста — настройки профиля X менять не нужно."""
+    flags = {name: name == warning for name in X_WARNINGS}
+    r = await net.request("POST", X_API + "media/metadata", headers=headers, proxy=proxy,
+                          json={"id": str(media_id), "metadata": {"sensitive_media_warning": flags}})
+    data = ((r.json() or {}).get("data") or {}) if isinstance(r.json(), dict) else {}
+    if not r.ok or not data.get("id"):
+        raise PostError(_x_human(r, "маркировка медиа"))
+    associated = data.get("associated_metadata") or {}
+    actual = associated.get("sensitive_media_warning")
+    if actual is not None and not actual.get(warning):
+        raise PostError("X: сервер не подтвердил предупреждение для медиа — пост не опубликован")
+
+
 async def x_publish(db, acc: dict, t: dict, st: dict, s: dict, proxy=None) -> dict:
-    if t.get("adult") and t["ptype"] != "text" and acc.get("id") not in t["cap"].get("sensitive_accounts", []):
-        raise PostError("X: маркировка медиа для профиля не подтверждена. Создай пост заново после проверки настроек X")
+    warning = x_sensitive_warning(t)
     tok = await x_token(db, acc, s, proxy)
     h = {"Authorization": "Bearer " + tok}
     ptype = t["ptype"]
@@ -757,47 +783,50 @@ async def x_publish(db, acc: dict, t: dict, st: dict, s: dict, proxy=None) -> di
     files = t["flist"][:4 if ptype == "image" else 1] if ptype != "text" else []
     for f in files:
         m = next((x for x in media if x["token"] == f["token"]), None)
-        if m and m.get("ready"):
-            continue
-        if ptype == "image" and not m:
-            r = await net.request("POST", X_API + "media/upload", headers=h, proxy=proxy, timeout=300,
-                                  data={"media_category": "tweet_image"},
-                                  files=[("media", f.get("name") or "image.jpg", f["path"], _mime(f, "image"))])
-            mid = ((r.json() or {}).get("data") or {}).get("id")
-            if not mid:
-                raise PostError(_x_human(r, "фото"))
-            media.append({"token": f["token"], "id": mid, "ready": True})
-            continue
-        if not m:
-            size = _size(f)
-            r = await net.request("POST", X_API + "media/upload/initialize", headers=h, proxy=proxy,
-                                  json={"media_type": _mime(f, ptype), "total_bytes": size,
-                                        "media_category": "tweet_gif" if ptype == "gif" else "tweet_video"})
-            mid = ((r.json() or {}).get("data") or {}).get("id")
-            if not mid:
-                raise PostError(_x_human(r, "видео"))
-            for i, a in enumerate(range(0, size, X_CHUNK)):
-                rr = await net.request("POST", X_API + f"media/upload/{mid}/append", headers=h, proxy=proxy, timeout=600,
-                                       data={"segment_index": i},
-                                       files=[("media", "chunk", _chunk(f["path"], a, X_CHUNK), "application/octet-stream")])
+        if not m or not m.get("ready"):
+            if ptype == "image" and not m:
+                r = await net.request("POST", X_API + "media/upload", headers=h, proxy=proxy, timeout=300,
+                                      data={"media_category": "tweet_image"},
+                                      files=[("media", f.get("name") or "image.jpg", f["path"], _mime(f, "image"))])
+                mid = ((r.json() or {}).get("data") or {}).get("id")
+                if not mid:
+                    raise PostError(_x_human(r, "фото"))
+                m = {"token": f["token"], "id": mid, "ready": True}
+                media.append(m)
+            elif not m:
+                size = _size(f)
+                r = await net.request("POST", X_API + "media/upload/initialize", headers=h, proxy=proxy,
+                                      json={"media_type": _mime(f, ptype), "total_bytes": size,
+                                            "media_category": "tweet_gif" if ptype == "gif" else "tweet_video"})
+                mid = ((r.json() or {}).get("data") or {}).get("id")
+                if not mid:
+                    raise PostError(_x_human(r, "видео"))
+                for i, a in enumerate(range(0, size, X_CHUNK)):
+                    rr = await net.request("POST", X_API + f"media/upload/{mid}/append", headers=h, proxy=proxy, timeout=600,
+                                           data={"segment_index": i},
+                                           files=[("media", "chunk", _chunk(f["path"], a, X_CHUNK), "application/octet-stream")])
+                    if rr.status >= 300:
+                        raise PostError(_x_human(rr, "загрузка видео"))
+                rr = await net.request("POST", X_API + f"media/upload/{mid}/finalize", headers=h, proxy=proxy)
                 if rr.status >= 300:
-                    raise PostError(_x_human(rr, "загрузка видео"))
-            rr = await net.request("POST", X_API + f"media/upload/{mid}/finalize", headers=h, proxy=proxy)
-            if rr.status >= 300:
-                raise PostError(_x_human(rr, "обработка видео"))
-            pi = ((rr.json() or {}).get("data") or {}).get("processing_info") or {}
-            m = {"token": f["token"], "id": mid, "ready": not pi or pi.get("state") == "succeeded", "started": dbm.now()}
-            media.append(m)
-        if not m.get("ready"):
-            rr = await net.request("GET", X_API + "media/upload", params={"command": "STATUS", "media_id": m["id"]}, headers=h, proxy=proxy)
-            pi = ((rr.json() or {}).get("data") or {}).get("processing_info") or {}
-            if pi.get("state") == "failed":
-                raise PostError(f"X не обработал видео: {(pi.get('error') or {}).get('message') or 'формат не подошёл'}")
-            if pi and pi.get("state") != "succeeded":
-                if dbm.now() - int(m.get("started") or dbm.now()) > 30 * 60:
-                    raise PostError("X слишком долго обрабатывает видео")
-                return {"wait": True}
-            m["ready"] = True
+                    raise PostError(_x_human(rr, "обработка видео"))
+                pi = ((rr.json() or {}).get("data") or {}).get("processing_info") or {}
+                m = {"token": f["token"], "id": mid, "ready": not pi or pi.get("state") == "succeeded", "started": dbm.now()}
+                media.append(m)
+            if not m.get("ready"):
+                rr = await net.request("GET", X_API + "media/upload", params={"command": "STATUS", "media_id": m["id"]},
+                                       headers=h, proxy=proxy)
+                pi = ((rr.json() or {}).get("data") or {}).get("processing_info") or {}
+                if pi.get("state") == "failed":
+                    raise PostError(f"X не обработал видео: {(pi.get('error') or {}).get('message') or 'формат не подошёл'}")
+                if pi and pi.get("state") != "succeeded":
+                    if dbm.now() - int(m.get("started") or dbm.now()) > 30 * 60:
+                        raise PostError("X слишком долго обрабатывает видео")
+                    return {"wait": True}
+                m["ready"] = True
+        if warning and m.get("sensitive_warning") != warning:
+            await x_mark_sensitive(m["id"], warning, h, proxy)
+            m["sensitive_warning"] = warning
     cap = t["cap"]
     body = {"text": x_fit(cap.get("text", ""), cap.get("link", ""))}
     if media:
@@ -807,8 +836,8 @@ async def x_publish(db, acc: dict, t: dict, st: dict, s: dict, proxy=None) -> di
     if not tid:
         raise PostError(_x_human(r, "пост"))
     user = (acc.get("name") or acc.get("ref") or "").lstrip("@") or "i"
-    note = "Отображение предупреждения зависит от настроек X и зрителя" \
-        if t.get("adult") else ""
+    note = f"Маркировка «{X_WARNING_NAMES[warning]}» применена ко всем медиа; её видимость зависит от настроек зрителя" \
+        if warning else ""
     return {"url": f"https://x.com/{user}/status/{tid}", "ext": f"x:{tid}", "note": note}
 
 
