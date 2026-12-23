@@ -1236,14 +1236,14 @@ def _norm(s: str) -> str:
     return re.sub(r"[^\wа-яё]+", " ", (s or "").lower()).strip()
 
 
-async def cleanup_media(db, keep_days: int = 3, max_days: int = 21):
-    """Файлы лежат на сервере, пока нужны: 3 дня после публикации везде, максимум 3 недели."""
+async def cleanup_media(db, keep_days: int = 3):
+    """Удаляем файлы только после завершения всех целей публикации. Ошибки и отложенные посты не трогаем."""
     now = dbm.now()
     cur = await db.execute("SELECT *, (SELECT COUNT(*) FROM post_targets t WHERE t.post_id=posts.id "
                            "AND t.status NOT IN ('done')) AS open_ FROM posts WHERE deleted_file=0")
     for r in [dict(x) for x in await cur.fetchall()]:
         old = now - (r["publish_at"] or now)
-        if (r["open_"] == 0 and old > keep_days * 86400) or old > max_days * 86400:
+        if r["open_"] == 0 and old > keep_days * 86400:
             _remove_files(r)
             await db.execute("UPDATE posts SET deleted_file=1 WHERE id=?", (r["id"],))
     # брошенные недозагрузки и файлы, из которых так и не сделали публикацию

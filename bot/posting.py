@@ -369,9 +369,16 @@ async def tt_publish(db, acc: dict, t: dict, st: dict, s: dict, proxy=None) -> d
         else:
             chunk, count = TT_CHUNK, size // TT_CHUNK          # последний кусок забирает остаток
         src = {"source": "FILE_UPLOAD", "video_size": size, "chunk_size": chunk, "total_chunk_count": count}
+        mode = "direct"
         r = await net.request("POST", TT_API + "post/publish/video/init/", headers=h, proxy=proxy,
                               json={"post_info": {**options, "title": with_title(title, text)}, "source_info": src})
         code, msg = _tt_code(r)
+        if code == "unaudited_client_can_only_post_to_private_accounts":
+            mode = "inbox"
+            # Тот же Content Posting API, но без Direct Post: видео придёт во «Входящие» TikTok.
+            r = await net.request("POST", TT_API + "post/publish/video/init/", headers=h, proxy=proxy,
+                                  json={"post_mode": "MEDIA_UPLOAD", "source_info": src})
+            code, msg = _tt_code(r)
         if code != "ok":
             raise PostError(_tt_human(code, msg))
         d = (r.json() or {}).get("data") or {}
@@ -385,7 +392,7 @@ async def tt_publish(db, acc: dict, t: dict, st: dict, s: dict, proxy=None) -> d
                                    headers={"Content-Type": _mime(f, "video"), "Content-Range": f"bytes {a}-{b}/{size}"})
             if rr.status >= 300:
                 raise PostError(f"TikTok не принял файл ({rr.status}) — нажми «Повторить»")
-        st.update(publish_id=d.get("publish_id"), mode="direct", started=dbm.now(), privacy=privacy)
+        st.update(publish_id=d.get("publish_id"), mode=mode, started=dbm.now(), privacy=privacy)
         return {"wait": True}
     tok = await tt_token(db, acc, s, proxy)
     h = {"Authorization": "Bearer " + tok}

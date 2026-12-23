@@ -242,3 +242,43 @@ class RatingTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("https://example.com/x", captions["x"]["text"])
         self.assertTrue(captions["tg"]["text"].endswith("https://example.com/tg"))
         self.assertEqual(captions["x"]["x_warning"], "other")
+
+    async def test_tiktok_unaudited_direct_post_falls_back_to_inbox(self):
+        target = {"ptype": "video", "duration": 35.67, "title": "Test",
+                  "flist": [{"path": self.image, "name": "test.mp4", "size": 3, "token": "one"}],
+                  "cap": {"text": "test", "tt_options": {"accounts": [1], "privacy": "SELF_ONLY"}}}
+        replies = [
+            net.Resp(200, body='{"data":{"privacy_level_options":["SELF_ONLY"]}}'),
+            net.Resp(200, body='{"error":{"code":"unaudited_client_can_only_post_to_private_accounts"}}'),
+            net.Resp(200, body='{"data":{"publish_id":"p1","upload_url":"https://upload.test"}}'),
+            net.Resp(200, body=""),
+            net.Resp(200, body='{"data":{"status":"SEND_TO_USER_INBOX"}}'),
+        ]
+        with patch.object(posting, "tt_token", return_value="tok"), patch.object(net, "request", side_effect=replies) as request:
+            state = {}
+            self.assertTrue((await posting.tt_publish(None, {"id": 1, "data": {"access": "tok"}}, target, state, {}))["wait"])
+            result = await posting.tt_publish(None, {"id": 1, "data": {"access": "tok"}}, target, state, {})
+        self.assertTrue(result["draft"])
+        self.assertEqual(request.await_args_list[2].kwargs["json"]["post_mode"], "MEDIA_UPLOAD")
+        self.assertNotIn("post_info", request.await_args_list[2].kwargs["json"])
+        self.assertEqual(state["mode"], "inbox")
+
+    async def test_open_publication_media_is_not_deleted(self):
+        from bot import db, publish
+        conn = await db.connect(":memory:")
+        self.addAsyncCleanup(conn.close)
+        old = db.now() - 40 * 86400
+        open_path = str(Path(self.tmp.name) / "open.mp4")
+        done_path = str(Path(self.tmp.name) / "done.mp4")
+        Path(open_path).write_bytes(b"open")
+        Path(done_path).write_bytes(b"done")
+        await conn.execute("INSERT INTO posts(id,token,file,publish_at,deleted_file) VALUES(1,'open_token_123456',?, ?,0)", (open_path, old))
+        await conn.execute("INSERT INTO posts(id,token,file,publish_at,deleted_file) VALUES(2,'done_token_123456',?, ?,0)", (done_path, old))
+        await conn.execute("INSERT INTO post_targets(post_id,platform,status) VALUES(1,'x','error')")
+        await conn.execute("INSERT INTO post_targets(post_id,platform,status) VALUES(2,'x','done')")
+        with patch.object(publish, "media_dir", return_value=self.tmp.name):
+            await publish.cleanup_media(conn)
+        self.assertTrue(Path(open_path).exists())
+        self.assertFalse(Path(done_path).exists())
+        self.assertEqual((await (await conn.execute("SELECT deleted_file FROM posts WHERE id=1")).fetchone())[0], 0)
+        self.assertEqual((await (await conn.execute("SELECT deleted_file FROM posts WHERE id=2")).fetchone())[0], 1)

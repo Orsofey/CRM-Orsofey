@@ -227,18 +227,18 @@ class MediaTests(unittest.IsolatedAsyncioTestCase):
         creator = net.Resp(200,body=json.dumps({"data":info}))
         reject = net.Resp(403,body='{"error":{"code":"unaudited_client_can_only_post_to_private_accounts"}}')
         cap["tt_options"]["privacy"] = "SELF_ONLY"
-        with patch.object(net,"request",side_effect=[creator,reject]) as private_request:
+        with patch.object(net,"request",side_effect=[creator,reject,reject]) as private_request:
             with self.assertRaisesRegex(posting.PostError,"закрытый аккаунт.*Только я"):
                 await posting.tt_publish(self.conn,acc,target,{}, {})
-            self.assertEqual(private_request.await_count,2)
-            self.assertEqual(private_request.await_args.kwargs["json"]["post_info"]["privacy_level"],"SELF_ONLY")
+            self.assertEqual(private_request.await_count,3)
+            self.assertEqual(private_request.await_args_list[1].kwargs["json"]["post_info"]["privacy_level"],"SELF_ONLY")
         cap["tt_options"]["privacy"] = "PUBLIC_TO_EVERYONE"
-        with patch.object(net,"request",side_effect=[creator,reject]) as request:
+        with patch.object(net,"request",side_effect=[creator,reject,reject]) as request:
             with self.assertRaisesRegex(posting.PostError,"аудит"):
                 await posting.tt_publish(self.conn,acc,target,{}, {})
-            self.assertEqual(request.await_count,2)
+            self.assertEqual(request.await_count,3)
             self.assertTrue(request.await_args.args[1].endswith("/video/init/"))
-            opts = request.await_args.kwargs["json"]["post_info"]
+            opts = request.await_args_list[1].kwargs["json"]["post_info"]
             self.assertEqual(opts["title"],"Заголовок\n\nОписание #тест")
             self.assertTrue(opts["disable_comment"])
         state = {}
