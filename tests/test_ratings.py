@@ -98,8 +98,7 @@ class RatingTests(unittest.IsolatedAsyncioTestCase):
             "https://api.x.com/2/media/upload", "https://api.x.com/2/media/metadata", "https://api.x.com/2/tweets"])
         metadata = request.await_args_list[1].kwargs["json"]
         self.assertEqual(metadata["id"], "media-1")
-        self.assertEqual(metadata["metadata"]["sensitive_media_warning"], {
-            "other": True, "adult_content": False, "nudity": False, "graphic_violence": False})
+        self.assertEqual(metadata["metadata"]["sensitive_media_warning"], {"other": True})
         self.assertEqual(state["media"][0]["sensitive_warning"], "other")
 
     async def test_x_metadata_failure_blocks_post_and_retry_does_not_reupload(self):

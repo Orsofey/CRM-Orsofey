@@ -765,7 +765,7 @@ def x_sensitive_warning(t: dict) -> str:
 
 async def x_mark_sensitive(media_id, warning: str, headers: dict, proxy=None) -> bool:
     """Ставим предупреждение самому файлу. False — оба адреса X временно недоступны."""
-    flags = {name: name == warning for name in X_WARNINGS}
+    flags = {warning: True}
     payload = {"id": str(media_id), "metadata": {"sensitive_media_warning": flags}}
     for base in X_METADATA_APIS:
         r = await net.request("POST", base + "media/metadata", headers=headers, proxy=proxy, json=payload)
