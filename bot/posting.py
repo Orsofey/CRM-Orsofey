@@ -794,20 +794,18 @@ async def x_mark_sensitive(media_id, warning: str, headers: dict, proxy=None) ->
     return True
 
 
-async def x_v11_sensitive_publish(acc: dict, t: dict, media: list, headers: dict, proxy=None) -> dict:
-    """Резервный штатный способ: создать пост сразу с флагом possibly_sensitive."""
+async def x_sensitive_fallback(acc: dict, t: dict, media: list, headers: dict, proxy=None) -> dict:
+    """Резервный способ: создать пост сразу с флагом possibly_sensitive через актуальный API v2."""
     cap = t["cap"]
-    data = {"status": x_fit(cap.get("text", ""), cap.get("link", "")),
-            "media_ids": ",".join(str(m["id"]) for m in media), "possibly_sensitive": "true"}
-    r = await net.request("POST", "https://api.twitter.com/1.1/statuses/update.json",
-                          headers=headers, data=data, proxy=proxy)
-    j = r.json() if isinstance(r.json(), dict) else {}
-    tid = str(j.get("id_str") or j.get("id") or "")
+    body = {"text": x_fit(cap.get("text", ""), cap.get("link", "")),
+            "media": {"media_ids": [str(m["id"]) for m in media]}, "possibly_sensitive": True}
+    r = await net.request("POST", X_API + "tweets", headers=headers, json=body, proxy=proxy)
+    tid = str(((r.json() or {}).get("data") or {}).get("id") or "")
     if not tid:
-        raise PostError(_x_human(r, "публикация 18+ v1.1"))
+        raise PostError(_x_human(r, "публикация 18+ через флаг поста"))
     user = (acc.get("name") or acc.get("ref") or "").lstrip("@") or "i"
     return {"url": f"https://x.com/{user}/status/{tid}", "ext": f"x:{tid}",
-            "note": "X применил общее предупреждение к медиа через API v1.1; его видимость зависит от настроек зрителя"}
+            "note": "X применил общее предупреждение к медиа через флаг поста; его видимость зависит от настроек зрителя"}
 
 
 async def x_publish(db, acc: dict, t: dict, st: dict, s: dict, proxy=None) -> dict:
@@ -862,7 +860,7 @@ async def x_publish(db, acc: dict, t: dict, st: dict, s: dict, proxy=None) -> di
                 m["ready"] = True
         if warning and m.get("sensitive_warning") != warning:
             if not await x_mark_sensitive(m["id"], warning, h, proxy):
-                return await x_v11_sensitive_publish(acc, t, media, h, proxy)
+                return await x_sensitive_fallback(acc, t, media, h, proxy)
             m.pop("sensitive_attempts", None)
             m["sensitive_warning"] = warning
     cap = t["cap"]

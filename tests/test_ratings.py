@@ -124,14 +124,14 @@ class RatingTests(unittest.IsolatedAsyncioTestCase):
                 net.Resp(503, body='{"detail":"Service Unavailable"}'),
                 net.Resp(503, body='{"detail":"Service Unavailable"}'),
                 net.Resp(503, body='{"detail":"Service Unavailable"}'),
-                net.Resp(200, body='{"id_str":"123"}')]) as request:
+                net.Resp(201, body='{"data":{"id":"123"}}')]) as request:
             result = await posting.x_publish(None, {"id": 4}, target, state, {})
         self.assertEqual(result["ext"], "x:123")
         self.assertEqual(len(request.await_args_list), 5)
         fallback = request.await_args_list[-1]
-        self.assertEqual(fallback.args[1], "https://api.twitter.com/1.1/statuses/update.json")
-        self.assertEqual(fallback.kwargs["data"]["possibly_sensitive"], "true")
-        self.assertEqual(fallback.kwargs["data"]["media_ids"], "media-1")
+        self.assertEqual(fallback.args[1], "https://api.x.com/2/tweets")
+        self.assertIs(fallback.kwargs["json"]["possibly_sensitive"], True)
+        self.assertEqual(fallback.kwargs["json"]["media"]["media_ids"], ["media-1"])
 
     async def test_x_metadata_uses_twitter_api_fallback(self):
         target = dict(self.target, ptype="image", cap={"text": "test", "x_warning": "other"})
