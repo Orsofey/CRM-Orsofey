@@ -667,7 +667,6 @@ X_WARNING_NAMES = {"other": "Деликатный контент", "adult_conten
 X_TRANSIENT_STATUSES = {429, 500, 502, 503, 504}
 X_METADATA_APIS = (X_API, "https://api.twitter.com/2/")
 X_METADATA_V1 = "https://upload.twitter.com/1.1/media/metadata/create.json"
-X_METADATA_ATTEMPTS = 20
 
 
 def _x_basic(s: dict) -> dict:
@@ -689,7 +688,7 @@ async def x_auth_url(db, s: dict, state: str) -> str:
 def _x_human(r: net.Resp, what: str) -> str:
     j = r.json() if isinstance(r.json(), dict) else {}
     detail = str(j.get("detail") or j.get("error_description") or j.get("title") or
-                 ((j.get("errors") or [{}])[0] or {}).get("message") or r.text[:150])
+                 ((j.get("errors") or [{}])[0] or {}).get("message") or r.text[:150] or f"HTTP {r.status}")
     if r.status == 401:
         return "X: вход устарел — нажми «Разрешить публикацию» у X ещё раз"
     if r.status == 402 or "credit" in detail.lower():
@@ -790,8 +789,25 @@ async def x_mark_sensitive(media_id, warning: str, headers: dict, proxy=None) ->
         return False
     data = r.json() if isinstance(r.json(), dict) else {}
     if not r.ok or data.get("errors"):
-        raise PostError(_x_human(r, "маркировка медиа v1.1"))
+        log.warning("X v1.1 media metadata rejected: status=%s body=%s", r.status, r.text[:200])
+        return False
     return True
+
+
+async def x_v11_sensitive_publish(acc: dict, t: dict, media: list, headers: dict, proxy=None) -> dict:
+    """Резервный штатный способ: создать пост сразу с флагом possibly_sensitive."""
+    cap = t["cap"]
+    data = {"status": x_fit(cap.get("text", ""), cap.get("link", "")),
+            "media_ids": ",".join(str(m["id"]) for m in media), "possibly_sensitive": "true"}
+    r = await net.request("POST", "https://api.twitter.com/1.1/statuses/update.json",
+                          headers=headers, data=data, proxy=proxy)
+    j = r.json() if isinstance(r.json(), dict) else {}
+    tid = str(j.get("id_str") or j.get("id") or "")
+    if not tid:
+        raise PostError(_x_human(r, "публикация 18+ v1.1"))
+    user = (acc.get("name") or acc.get("ref") or "").lstrip("@") or "i"
+    return {"url": f"https://x.com/{user}/status/{tid}", "ext": f"x:{tid}",
+            "note": "X применил общее предупреждение к медиа через API v1.1; его видимость зависит от настроек зрителя"}
 
 
 async def x_publish(db, acc: dict, t: dict, st: dict, s: dict, proxy=None) -> dict:
@@ -846,11 +862,7 @@ async def x_publish(db, acc: dict, t: dict, st: dict, s: dict, proxy=None) -> di
                 m["ready"] = True
         if warning and m.get("sensitive_warning") != warning:
             if not await x_mark_sensitive(m["id"], warning, h, proxy):
-                attempts = int(m.get("sensitive_attempts") or 0) + 1
-                m["sensitive_attempts"] = attempts
-                if attempts >= X_METADATA_ATTEMPTS:
-                    raise PostError("X: маркировка медиа временно недоступна. Файл сохранён — повтори публикацию позже")
-                return {"wait": True}
+                return await x_v11_sensitive_publish(acc, t, media, h, proxy)
             m.pop("sensitive_attempts", None)
             m["sensitive_warning"] = warning
     cap = t["cap"]

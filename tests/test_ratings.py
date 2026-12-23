@@ -116,24 +116,22 @@ class RatingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([call.args[1] for call in request.await_args_list], [
             "https://api.x.com/2/media/metadata", "https://api.x.com/2/tweets"])
 
-    async def test_x_metadata_unavailable_waits_and_retries_without_reupload(self):
+    async def test_x_metadata_unavailable_uses_sensitive_status_fallback(self):
         target = dict(self.target, ptype="image", cap={"text": "test", "x_warning": "other"})
         state = {}
         with patch.object(posting, "x_token", return_value="tok"), patch.object(net, "request", side_effect=[
                 net.Resp(200, body='{"data":{"id":"media-1"}}'),
                 net.Resp(503, body='{"detail":"Service Unavailable"}'),
                 net.Resp(503, body='{"detail":"Service Unavailable"}'),
-                net.Resp(503, body='{"detail":"Service Unavailable"}')]) as request:
-            result = await posting.x_publish(None, {"id": 4}, target, state, {})
-        self.assertTrue(result["wait"])
-        self.assertEqual(len(request.await_args_list), 4)
-        self.assertNotIn("sensitive_warning", state["media"][0])
-        with patch.object(posting, "x_token", return_value="tok"), patch.object(net, "request", side_effect=[
-                net.Resp(200, body='{"data":{"id":"media-1"}}'), net.Resp(201, body='{"data":{"id":"123"}}')]) as request:
+                net.Resp(503, body='{"detail":"Service Unavailable"}'),
+                net.Resp(200, body='{"id_str":"123"}')]) as request:
             result = await posting.x_publish(None, {"id": 4}, target, state, {})
         self.assertEqual(result["ext"], "x:123")
-        self.assertEqual([call.args[1] for call in request.await_args_list], [
-            "https://api.x.com/2/media/metadata", "https://api.x.com/2/tweets"])
+        self.assertEqual(len(request.await_args_list), 5)
+        fallback = request.await_args_list[-1]
+        self.assertEqual(fallback.args[1], "https://api.twitter.com/1.1/statuses/update.json")
+        self.assertEqual(fallback.kwargs["data"]["possibly_sensitive"], "true")
+        self.assertEqual(fallback.kwargs["data"]["media_ids"], "media-1")
 
     async def test_x_metadata_uses_twitter_api_fallback(self):
         target = dict(self.target, ptype="image", cap={"text": "test", "x_warning": "other"})
@@ -161,6 +159,16 @@ class RatingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(v1.args[1], "https://upload.twitter.com/1.1/media/metadata/create.json")
         self.assertEqual(v1.kwargs["json"]["media_id"], "media-1")
         self.assertTrue(v1.kwargs["json"]["sensitive_media_warning"]["other"])
+
+    async def test_x_v11_error_includes_http_status(self):
+        target = dict(self.target, ptype="image", cap={"text": "test", "x_warning": "other"})
+        with patch.object(posting, "x_token", return_value="tok"), patch.object(net, "request", side_effect=[
+                net.Resp(200, body='{"data":{"id":"media-1"}}'),
+                net.Resp(503, body='{"detail":"Service Unavailable"}'),
+                net.Resp(503, body='{"detail":"Service Unavailable"}'),
+                net.Resp(403, body=""), net.Resp(403, body="")]):
+            with self.assertRaisesRegex(posting.PostError, "HTTP 403"):
+                await posting.x_publish(None, {"id": 4}, target, {}, {})
 
     async def test_x_ready_video_is_marked_without_reupload(self):
         target = dict(self.target, adult="adult", ptype="video", cap={"text": "test", "x_warning": "adult_content"})
