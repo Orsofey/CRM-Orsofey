@@ -3,7 +3,7 @@ from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
 from .config import cfg
 from . import db as dbm, scheduler, runtime, web, workspaces, packs
-from .handlers import funnel, payments, admin, tracking, music, video
+from .handlers import funnel, payments, admin, tracking, music, video, games
 
 
 async def main():
@@ -24,7 +24,7 @@ async def main():
     # funnel последним: в нём «любой текст = сообщение автору» (music/video раньше него, иначе
     # «скачай …» перехватит funnel). video перед music: «скачай видео <ссылка>» — это видео,
     # а не музыкальный поиск.
-    dp.include_routers(tracking.router, admin.router, payments.router, video.router, music.router, funnel.router)
+    dp.include_routers(tracking.router, admin.router, games.router, payments.router, video.router, music.router, funnel.router)
     await web.start(db, bot)                    # панель CRM на порту PORT (по умолчанию 8080)
     asyncio.create_task(scheduler.run(bot, db))
     asyncio.create_task(scheduler.run_publish(bot, db))

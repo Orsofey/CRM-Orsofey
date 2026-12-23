@@ -296,6 +296,29 @@ def build_app(db, bot) -> web.Application:
             headers["Content-Disposition"] = f'attachment; filename="{request.match_info["name"]}"'
         return web.FileResponse(path, headers=headers)
 
+    @routes.post("/api/games/agent/sync")
+    async def games_agent_sync(request):
+        """Приём публичного снимка раздач и выдача команды помощнику на ПК."""
+        from . import free_games
+        if not free_games.authorized(request.headers.get("Authorization", "")):
+            return web.json_response({"error": "auth"}, status=401)
+        try:
+            body = await request.json()
+        except Exception:
+            return web.json_response({"error": "invalid json"}, status=400)
+        return web.json_response(await free_games.sync_agent(db, body), headers={"Cache-Control": "no-store"})
+
+    @routes.post("/api/games/agent/result")
+    async def games_agent_result(request):
+        from . import free_games
+        if not free_games.authorized(request.headers.get("Authorization", "")):
+            return web.json_response({"error": "auth"}, status=401)
+        try:
+            body = await request.json()
+        except Exception:
+            return web.json_response({"error": "invalid json"}, status=400)
+        return web.json_response(await free_games.finish_command(db, bot, body), headers={"Cache-Control": "no-store"})
+
     @routes.route("*", "/api/{tail:.*}")
     async def api_any(request):
         if not _authed(request):
