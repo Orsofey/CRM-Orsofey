@@ -73,6 +73,21 @@ class RatingTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("link", caps["e6"])
         self.assertEqual(caps["e6"]["source"], "https://example.com/art")
 
+    async def test_delete_published_tweet(self):
+        from bot import db, publish, social
+        conn = await db.connect(":memory:")
+        self.addAsyncCleanup(conn.close)
+        await conn.execute("INSERT INTO post_targets(id,platform,status,state) VALUES(49,'x','done',?)",
+                           (json.dumps({"accs": {"5": {"ext": "x:123"}}}),))
+        accounts = [{"id": 5, "kind": "x", "data": {"x_access": "tok"}}]
+        with patch.object(social, "publish_accounts", return_value=accounts), \
+             patch.object(posting, "x_token", return_value="tok"), \
+             patch.object(net, "request", return_value=net.Resp(200, body="{}")) as request:
+            await publish.delete_published(conn, 49)
+        self.assertEqual(request.await_args.args, ("DELETE", "https://api.x.com/2/tweets/123"))
+        row = await (await conn.execute("SELECT status FROM post_targets WHERE id=49")).fetchone()
+        self.assertEqual(row[0], "deleted")
+
     async def test_invalid_x_warning_stops_before_upload(self):
         for label in ("mature", "adult"):
             for kind in ("image", "video", "gif"):

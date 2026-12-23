@@ -877,6 +877,17 @@ async def x_publish(db, acc: dict, t: dict, st: dict, s: dict, proxy=None) -> di
     return {"url": f"https://x.com/{user}/status/{tid}", "ext": f"x:{tid}", "note": note}
 
 
+async def delete_tweet(db, acc: dict, st: dict, s: dict, proxy=None):
+    """Удалить собственный пост X через API v2."""
+    tid = str(st.get("ext") or "").split(":")[1]
+    if not tid:
+        raise PostError("X: не помню id поста")
+    tok = await x_token(db, acc, s, proxy)
+    r = await net.request("DELETE", X_API + f"tweets/{tid}", headers={"Authorization": "Bearer " + tok}, proxy=proxy)
+    if not r.ok:
+        raise PostError(_x_human(r, "удаление поста"))
+
+
 async def edit_tweet(db, acc: dict, st: dict, s: dict, proxy=None, text: str = ""):
     """Изменить текст уже опубликованного поста X (API v2: POST /2/tweets/:id)."""
     tid = str(st.get("ext") or "").split(":")[1]

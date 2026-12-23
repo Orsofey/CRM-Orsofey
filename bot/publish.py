@@ -81,7 +81,7 @@ STORY_RATIO = 0.5625              # 9/16 — идеальные пропорци
 STORY_MAX_RATIO = 0.8             # выше — кадр не вертикальный, сторис не выйдет
 STATUS_NAME = {"scheduled": "Запланировано", "queued": "В очереди", "processing": "Соцсеть обрабатывает файл",
                "ready": "Ждёт тебя — выложи вручную", "done": "Опубликовано", "error": "Ошибка",
-               "edited": "Текст изменён"}
+               "edited": "Текст изменён", "deleted": "Удалено в соцсети"}
 
 
 def media_dir() -> str:
@@ -703,6 +703,26 @@ async def prepare_edit(db, target_id: int, text: str) -> dict:
     return {"text": text, "url": url or "", "platform": plat, "name": PLATFORMS[plat]["name"],
             "hint": EDIT_HINT.get(plat, "Правь в самой соцсети"),
             "ptype": ptype, "ext_id": ext_id or ""}
+
+
+async def delete_published(db, target_id: int):
+    """Удалить собственный пост X, в том числе тестовый, через официальный API."""
+    row = await (await db.execute(
+        "SELECT platform,status,state FROM post_targets WHERE id=?", (target_id,))).fetchone()
+    if not row or row[0] != "x" or row[1] not in ("done", "edited", "limited"):
+        raise ValueError("Удаление через API доступно только для опубликованного поста X")
+    from . import posting
+    state = json.loads(row[2] or "{}")
+    accounts = {str(a["id"]): a for a in await social.publish_accounts(db, "x")}
+    settings = await dbm.get_settings(db)
+    proxy = social.proxy_url(settings)
+    for key, st in state.get("accs", {}).items():
+        acc = accounts.get(key)
+        if acc:
+            await posting.delete_tweet(db, acc, st, settings, proxy)
+    await db.execute("UPDATE post_targets SET status='deleted',error=NULL,updated_at=? WHERE id=?",
+                     (dbm.now(), target_id))
+    await db.commit()
 
 
 async def make_auto(db, target_id: int) -> str | None:

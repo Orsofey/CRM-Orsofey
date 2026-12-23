@@ -1,6 +1,6 @@
 """JSON-API панели CRM. Без привязки к веб-фреймворку: web.py только передаёт сюда запросы."""
 import re
-from . import db as dbm, crm, runtime, social, publish, analytics
+from . import db as dbm, crm, runtime, social, publish, analytics, posting
 from .config import cfg
 
 SETTING_KEYS = {"rem_start", "rem_test", "rem_download", "rem_feedback", "rem_final", "report_on",
@@ -369,6 +369,11 @@ async def handle(db, ctx: Ctx, method: str, path: str, q: dict, body: dict) -> t
             except ValueError as exc:
                 return 400, {"error": str(exc)}
             return 200, {"ok": True, "edit": res}
+        elif action == "delete_social":
+            try:
+                await publish.delete_published(db, tid)
+            except (ValueError, posting.PostError) as exc:
+                return 400, {"error": str(exc)}
         elif action == "caption" and isinstance(body.get("caption"), dict):
             await publish.update_caption(db, tid, {k: str(v) for k, v in body["caption"].items() if k in ("title", "text")})
         else:
