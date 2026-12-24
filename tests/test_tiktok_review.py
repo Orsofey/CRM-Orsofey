@@ -42,6 +42,21 @@ class TikTokReviewTests(unittest.IsolatedAsyncioTestCase):
         reviewer_db = await workspaces.get_db(workspaces.REVIEWER_WS)
         self.assertEqual(await db.get_setting(reviewer_db, "ws_name", ""), "TikTok Review")
 
+    async def test_manual_done_clears_old_limited_state(self):
+        await self.conn.execute("INSERT INTO posts(title,ptype,publish_at,created_at) VALUES('Public','video',1,1)")
+        pid = (await (await self.conn.execute("SELECT id FROM posts")).fetchone())[0]
+        state = '{"accs":{"50":{"limited":true,"draft":true,"ext":"tt:old"}}}'
+        await self.conn.execute(
+            "INSERT INTO post_targets(post_id,platform,mode,code,status,state) VALUES(?,'tt','auto','tt_public','limited',?)", (pid, state))
+        tid = (await (await self.conn.execute("SELECT id FROM post_targets")).fetchone())[0]
+        await publish.mark_done(self.conn, tid, "https://www.tiktok.com/@orsofeystudio/video/7722990877265775890")
+        target = (await publish._targets(self.conn, pid))[0]
+        self.assertEqual(target["status"], "done")
+        self.assertEqual(target["url"], "https://www.tiktok.com/@orsofeystudio/video/7722990877265775890")
+        raw = (await (await self.conn.execute("SELECT state FROM post_targets WHERE id=?", (tid,))).fetchone())[0]
+        self.assertIn('"limited": false', raw)
+        self.assertIn('"draft": false', raw)
+
     async def test_amvera_tech_domain_migrates_to_dev(self):
         with patch.dict(os.environ, {"PUBLIC_URL": "https://orsofeybot-orsofey.mia0.amvera.tech/"}):
             self.assertEqual(_public_url(), "https://orsofeybot-orsofey.mia0.amvera.dev")

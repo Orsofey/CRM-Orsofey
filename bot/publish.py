@@ -582,8 +582,13 @@ async def _targets(db, pid: int) -> list:
 
 
 async def mark_done(db, target_id: int, url: str = ""):
-    await db.execute("UPDATE post_targets SET status='done', url=COALESCE(NULLIF(?, ''), url), error=NULL, updated_at=? WHERE id=?",
-                     (url.strip(), dbm.now(), target_id))
+    row = await (await db.execute("SELECT state FROM post_targets WHERE id=?", (target_id,))).fetchone()
+    state = json.loads((row[0] if row else "") or "{}")
+    for account in state.get("accs", {}).values():
+        account["limited"] = False
+        account["draft"] = False
+    await db.execute("UPDATE post_targets SET status='done', url=COALESCE(NULLIF(?, ''), url), error=NULL,state=?,updated_at=? WHERE id=?",
+                     (url.strip(), json.dumps(state, ensure_ascii=False), dbm.now(), target_id))
     await db.commit()
 
 
