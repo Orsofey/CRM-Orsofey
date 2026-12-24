@@ -71,12 +71,20 @@ class CalendarTests(unittest.IsolatedAsyncioTestCase):
         target = await (await self.conn.execute("SELECT code FROM post_targets WHERE post_id=?", (pid,))).fetchone()
         await self.conn.execute(
             "INSERT INTO content(code,platform,kind,title,url,ext_id,published_at,created_at) VALUES('yt_external','YouTube','Видео','External','https://youtu.be/external','yt:external',1,1)")
+        await self.conn.execute(
+            "INSERT INTO content(code,platform,kind,title,url,ext_id,published_at,created_at) VALUES('tt_external','TikTok','Видео','External','https://tiktok.com/@user/video/2','tt:2',100,100)")
+        await self.conn.execute(
+            "INSERT INTO content(code,platform,kind,title,url,ext_id,published_at,created_at) VALUES('yt_second','YouTube','Видео','External','https://youtu.be/second','yt:second',200,200)")
         items = await calendar.list_items(self.conn)
         self.assertEqual(len([item for item in items if any(t.get("code") == target[0] for t in item["targets"])]), 1)
         self.assertEqual(len([item for item in items if item["entry_type"] == "post" and item["id"] == pid]), 1)
         external = next(item for item in items if item.get("code") == "yt_external")
         self.assertEqual(external["entry_type"], "content")
         self.assertEqual(external["stage"], "published")
+        self.assertEqual([target["platform"] for target in external["targets"]], ["yt"])
+        grouped = next(item for item in items if item.get("code") == "yt_second")
+        self.assertEqual({target["platform"] for target in grouped["targets"]}, {"yt", "tt"})
+        self.assertEqual(len(grouped["related"]), 1)
 
     async def test_pending_caption_edit_preserves_network_options(self):
         with patch.object(publish, "media_path", return_value=self.image):

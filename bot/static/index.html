@@ -1938,6 +1938,7 @@ async function viewCalendar(v){
   setTitle("Календарь", "Идеи, запланированные и опубликованные ролики");
   const [d,meta] = await Promise.all([api("/api/calendar"),api("/api/posts?open=1")]);
   S.pubmeta = meta;
+  S.calGroups = d.items.filter(p=>p.entry_type==="content");
   S.calStage=S.calStage||"all";
   const now=new Date(); S.calMonth=S.calMonth||new Date(now.getFullYear(),now.getMonth(),1).getTime();
   const first=new Date(S.calMonth), start=new Date(first.getFullYear(),first.getMonth(),1-(first.getDay()+6)%7);
@@ -2006,8 +2007,16 @@ async function uploadImage(file,status=()=>{}){
   return token;
 }
 
+function externalRelated(code){
+  const group=(S.calGroups||[]).find(g=>g.code===code||(g.related||[]).some(r=>r.code===code));
+  if(!group)return [];
+  const primary={code:group.code,key:group.targets[0]?.platform,platform:group.platform,title:group.title,url:group.url};
+  return [primary,...(group.related||[])].filter(item=>item.code!==code);
+}
+
 async function openExternalContent(code){
   let d;try{d=await api("/api/calendar/content?code="+encodeURIComponent(code))}catch(e){return toast(e.message)}
+  const related=externalRelated(code);
   openSheet(`<div class="row"><h2 style="flex:1">${pic(d.key,"sm",0)} ${esc(d.title||"Публикация")}</h2><button class="iconbtn" data-close>${ICON.close}</button></div>
     <div class="muted mt8">${esc(d.platform)} · вне кросспостинга</div>
     ${d.cover_url?`<img src="${esc(d.cover_url)}" alt="Обложка" class="mt12" style="width:100%;border-radius:14px">`:""}
@@ -2017,7 +2026,9 @@ async function openExternalContent(code){
       <div id="ecAlert" class="mt8" style="color:var(--bad)"></div><div class="row wrap mt12"><button class="btn" id="ecSave">Сохранить в ${esc(d.platform)}</button>
       ${d.url?`<a class="btn ghost" href="${esc(d.url)}" target="_blank" rel="noopener">Открыть публикацию</a>`:""}</div>`
     :`<p class="hint mt12">${esc(d.reason)}</p>${d.error?`<p class="hint">${esc(d.error)}</p>`:""}
-      ${d.url?`<a class="btn mt8" href="${esc(d.url)}" target="_blank" rel="noopener">Открыть и изменить в ${esc(d.platform)}</a>`:""}`}`);
+      ${d.url?`<a class="btn mt8" href="${esc(d.url)}" target="_blank" rel="noopener">Открыть и изменить в ${esc(d.platform)}</a>`:""}`}
+    ${related.length?`<div class="mt12"><div class="muted">Этот ролик в других сетях</div><div class="chips mt8">${related.map(item=>`<button class="chip" data-related="${esc(item.code)}">${pic(item.key,"sm",0)} ${esc(item.platform)}</button>`).join("")}</div></div>`:""}`);
+  $("#sheet").querySelectorAll("[data-related]").forEach(btn=>btn.onclick=()=>openExternalContent(btn.dataset.related));
   if(!d.can_api)return;
   let cover="";
   $("#ecCoverPick").onclick=()=>$("#ecCover").click();

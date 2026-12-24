@@ -3,6 +3,7 @@
 Одна запись posts = одна карточка. Цели post_targets показываются внутри неё.
 Синхронизированные content-ролики добавляются только если их метки нет среди целей поста.
 """
+import re
 from . import db as dbm, publish, posting, social
 
 STAGES = {"work": "В работе", "scheduled": "Запланировано", "published": "Опубликовано"}
@@ -44,13 +45,29 @@ async def list_items(db, limit: int = 500) -> list[dict]:
         "WHERE code NOT IN (SELECT code FROM post_targets WHERE code IS NOT NULL) "
         "AND (COALESCE(url,'')!='' OR ext_id IS NOT NULL OR published_at IS NOT NULL) "
         "ORDER BY COALESCE(published_at,created_at,0) DESC LIMIT 1000")
+    external = []
     for row in [dict(r) for r in await cur.fetchall()]:
         platform = PLATFORM_KEYS.get(row.get("platform"), row.get("platform") or "")
         row.update(entry_type="content", id=None, ptype="video" if row.get("kind") in ("Видео", "Шортс", "Клип") else "text",
                    text="", publish_at=row.get("published_at") or row.get("created_at") or dbm.now(), stage="published",
-                   cover_url=row.get("cover") or "", media_ready=row.get("kind") not in ("Пост", "Текст"),
+                   cover_url=row.get("cover") or "", media_ready=row.get("kind") not in ("Пост", "Текст"), related=[],
                    targets=[{"platform": platform, "status": "done", "code": row["code"], "url": row.get("url") or ""}])
-        items.append(row)
+        title_key = re.sub(r"[^\wа-яё]+", " ", (row.get("title") or "").lower()).strip()
+        group_key = (title_key, int(row["publish_at"] // 86400)) if title_key else None
+        duplicate = next((item for item in external if group_key and item.get("_group") == group_key
+                          and all(t["platform"] != platform for t in item["targets"])), None)
+        if duplicate:
+            duplicate["targets"].append(row["targets"][0])
+            duplicate["related"].append({"code": row["code"], "key": platform, "platform": row.get("platform"),
+                                         "title": row.get("title") or "", "url": row.get("url") or ""})
+            if not duplicate["cover_url"]:
+                duplicate["cover_url"] = row["cover_url"]
+        else:
+            row["_group"] = group_key
+            external.append(row)
+    for row in external:
+        row.pop("_group", None)
+    items.extend(external)
     items.sort(key=lambda item: (item.get("publish_at") or 0, item.get("id") or 0, item.get("code") or ""), reverse=True)
     return items
 
