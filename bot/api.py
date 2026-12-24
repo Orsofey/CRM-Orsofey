@@ -4,7 +4,8 @@ from . import db as dbm, crm, runtime, social, publish, analytics, posting
 from .config import cfg
 
 SETTING_KEYS = {"rem_start", "rem_test", "rem_download", "rem_feedback", "rem_final", "report_on",
-                "channel_id", "channel_title", "channel_url", "post_channel", "post_platforms", "post_channel_adult"}
+                "channel_id", "channel_title", "channel_url", "post_channel", "post_platforms", "post_channel_adult",
+                "reviewer_login", "reviewer_password_hash"}
 
 
 class Ctx:

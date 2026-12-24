@@ -3241,7 +3241,8 @@ function renderLogin(){
     <input class="field codein" id="lc" inputmode="numeric" maxlength="6" placeholder="••••••" autocomplete="one-time-code">
     <button class="btn mt12" id="lb" style="width:100%">Войти</button>
     <details class="mt12"><summary class="muted" style="cursor:pointer;font-size:13px">Войти по паролю</summary>
-      <input class="field mt8" id="lp" type="password" placeholder="PANEL_PASSWORD"><button class="btn ghost mt8" id="lpb">Войти</button></details>
+      <input class="field mt8" id="ll" type="text" autocomplete="username" placeholder="Логин reviewer — необязательно">
+      <input class="field mt8" id="lp" type="password" autocomplete="current-password" placeholder="PANEL_PASSWORD"><button class="btn ghost mt8" id="lpb">Войти</button></details>
     <p class="muted" id="lerr" style="color:var(--bad);font-size:13px"></p>
   </div>`;
   const doLogin = async body => {
@@ -3250,7 +3251,7 @@ function renderLogin(){
   };
   $("#lb").onclick = () => doLogin({code:$("#lc").value});
   $("#lc").oninput = e => { if (e.target.value.length===6) doLogin({code:e.target.value}); };
-  $("#lpb").onclick = () => doLogin({password:$("#lp").value});
+  $("#lpb").onclick = () => doLogin({login:$("#ll").value,password:$("#lp").value});
 }
 
 async function boot(){

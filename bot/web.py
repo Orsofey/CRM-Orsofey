@@ -1,5 +1,5 @@
 """Веб-сервер внутри бота: панель CRM (+ приложение на телефон), API и ссылка на скачивание с учётом перехода."""
-import gzip, hmac, json, logging, os, secrets, time
+import gzip, hashlib, hmac, json, logging, os, secrets, time
 from functools import lru_cache
 from aiohttp import web
 from . import api, db as dbm, runtime, workspaces
@@ -159,9 +159,17 @@ def build_app(db, bot) -> web.Application:
             body = {}
         code = str(body.get("code", "")).strip()
         pwd = str(body.get("password", ""))
+        login = str(body.get("login", "")).strip().lower()
         if code and code in _codes and _codes[code][0] > time.time():
             _, ws = _codes.pop(code)
             return _session_response({"ok": True}, ws)
+        reviewer = (await dbm.get_setting(db, "reviewer_login", "")).strip().lower()
+        reviewer_hash = await dbm.get_setting(db, "reviewer_password_hash", "")
+        if login and reviewer and pwd and reviewer_hash and hmac.compare_digest(login, reviewer):
+            expected = hmac.new(runtime.secret(), pwd.encode(), hashlib.sha256).hexdigest()
+            if hmac.compare_digest(expected, reviewer_hash):
+                await workspaces.get_db(workspaces.REVIEWER_WS)
+                return _session_response({"ok": True}, workspaces.REVIEWER_WS)
         if cfg.panel_password and pwd and hmac.compare_digest(pwd, cfg.panel_password):
             return _session_response({"ok": True}, "main")
         return web.json_response({"error": "Неверный или просроченный код"}, status=401)
@@ -291,7 +299,9 @@ def build_app(db, bot) -> web.Application:
         path = publish.media_path(request.match_info["token"])
         if not path or path.endswith(".part"):
             raise web.HTTPNotFound()
-        headers = {"Cache-Control": "private, max-age=3600"}
+        # Защищённая ссылка с секретным token: TikTok Studio может загрузить файл в свой браузер.
+        headers = {"Cache-Control": "private, max-age=3600", "Access-Control-Allow-Origin": "https://www.tiktok.com",
+                   "Cross-Origin-Resource-Policy": "cross-origin"}
         if request.query.get("dl"):
             headers["Content-Disposition"] = f'attachment; filename="{request.match_info["name"]}"'
         return web.FileResponse(path, headers=headers)

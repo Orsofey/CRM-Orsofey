@@ -10,6 +10,7 @@ from . import db as dbm
 from .config import cfg
 
 MAIN = "main"
+REVIEWER_WS = "u999999999999"       # изолированная CRM для проверки TikTok, без данных автора
 _dbs: dict = {}
 SCHEMA = """CREATE TABLE IF NOT EXISTS workspaces(
   tg_id INTEGER PRIMARY KEY, name TEXT, username TEXT, status TEXT, created_at INTEGER, decided_at INTEGER
@@ -44,6 +45,8 @@ async def get_db(ws: str):
     if ws not in _dbs:
         db = await dbm.connect(os.path.join(ws_dir(), f"{ws}.db"))
         await dbm.set_setting(db, "ws_owner", ws[1:])
+        if ws == REVIEWER_WS:
+            await dbm.set_setting(db, "ws_name", "TikTok Review")
         _dbs[ws] = db
     return _dbs[ws]
 
