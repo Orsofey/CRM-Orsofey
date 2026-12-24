@@ -99,6 +99,17 @@ def media_path(token: str) -> str | None:
     return None
 
 
+def cover_path(token: str) -> str:
+    path = media_path(token or "")
+    if not path or path.endswith(".part"):
+        raise ValueError("Обложка не загружена до конца")
+    if os.path.splitext(path)[1].lower() not in (".jpg", ".jpeg", ".png"):
+        raise ValueError("Обложка должна быть JPEG или PNG")
+    if os.path.getsize(path) > 2 * 1024 * 1024:
+        raise ValueError("Обложка должна быть до 2 МБ")
+    return path
+
+
 def file_url(f: dict) -> str:
     return f"{cfg.public_url}/media/{f['token']}/{f.get('name') or 'file'}"
 
@@ -324,6 +335,9 @@ async def create_post(db, data: dict) -> int:
                          (" (для 18+ доступны не все — смотри пометки)" if adult else ""))
     tags = re.sub(r"\s+", " ", str(data.get("tags") or "").replace(",", " ")).strip()[:1000]
     source = str(data.get("source") or "").strip()[:500]
+    cover = str(data.get("cover") or "").strip()
+    if cover:
+        cover_path(cover)
     link = str(data.get("link") or "").strip()[:500]
     if link and not re.fullmatch(r"https?://[^\s/]+(?:/\S*)?", link):
         raise ValueError("Укажи общую ссылку с http:// или https://")
@@ -423,9 +437,10 @@ async def create_post(db, data: dict) -> int:
     publish_at = int(data.get("publish_at") or 0) or dbm.now()
     cur = await db.execute(
         "INSERT INTO posts(title, text, keyword, kind, file, file_name, file_size, duration, width, height, token, publish_at, "
-        "created_at, ptype, files, adult, tags, source, pn_account, pn_board) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "created_at, ptype, files, adult, tags, source, pn_account, pn_board, cover) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (title, text, kw, "short" if short else "long", f0.get("path"), f0.get("name"), f0.get("size"), dur, f0.get("width"),
-         f0.get("height"), f0.get("token"), publish_at, dbm.now(), ptype, json.dumps(files, ensure_ascii=False), adult, tags, source, pn_account, pn_board))
+         f0.get("height"), f0.get("token"), publish_at, dbm.now(), ptype, json.dumps(files, ensure_ascii=False), adult, tags, source, pn_account, pn_board,
+         cover))
     pid = cur.lastrowid
     codes = make_codes(plats, ptype, short, pid)
     with_bot = not await dbm.get_setting(db, "ws_owner", "")
@@ -477,13 +492,18 @@ def _safe_name(n, ext: str = ".mp4") -> str:
 
 
 # ------------------------------------------------------------------ чтение
-async def list_posts(db, limit: int = 50) -> list:
-    cur = await db.execute("SELECT * FROM posts ORDER BY id DESC LIMIT ?", (limit,))
+async def list_posts(db, limit: int = 50, open_only: bool = False) -> list:
+    where = ("WHERE EXISTS (SELECT 1 FROM post_targets t WHERE t.post_id=posts.id "
+             "AND t.status IN ('error','queued','processing','scheduled','ready'))") if open_only else ""
+    cur = await db.execute(f"SELECT * FROM posts {where} ORDER BY id DESC LIMIT ?", (limit,))
     posts = [dict(r) for r in await cur.fetchall()]
     for p in posts:
         p["ptype"] = p.get("ptype") or "video"
         p["targets"] = await _targets(db, p["id"])
+        p["cover_url"] = file_url({"token": p["cover"], "name": "cover.jpg"}) if p.get("cover") else ""
         p.pop("files", None)
+    if open_only:
+        posts = [p for p in posts if any(t["status"] in ("error", "queued", "processing", "scheduled", "ready") for t in p["targets"])]
     return posts
 
 
@@ -519,6 +539,7 @@ async def get_post(db, pid: int) -> dict | None:
     files = post_files(p)
     p["media"] = [] if p["deleted_file"] else [{"url": file_url(f), "name": f.get("name"), "size": f.get("size")} for f in files]
     p["media_url"] = p["media"][0]["url"] if p["media"] else ""
+    p["cover_url"] = file_url({"token": p["cover"], "name": "cover.jpg"}) if p.get("cover") else ""
     # Готовый файл сториса ровно 1080×1920 — его и заливаешь в приложение
     p["story_file"] = ""
     if p["ptype"] == "story" and files and not p["deleted_file"]:
@@ -576,7 +597,7 @@ def editable(t):
 
 
 # Соцсети, где CRM умеет менять уже опубликованный пост сама (нужен ext_id/id записи)
-EDIT_API = ("vk", "dc", "x", "pn", "bs")
+EDIT_API = ("vk", "dc", "x", "pn", "bs", "yt", "e6")
 # Что именно можно изменить в каждой соцсети — показываем подсказку в карточке поста
 EDIT_HINT = {
     "tg": "Текст и подпись к медиа",
@@ -585,20 +606,20 @@ EDIT_HINT = {
     "x": "Текст поста",
     "pn": "Заголовок и описание пина",
     "bs": "Текст поста",
-    "yt": "У YouTube нет правки через API — правь в Творческой студии",
+    "yt": "Заголовок, описание и обложка видео через YouTube Data API",
     "tt": "TikTok не даёт править опубликованные ролики — только удалить и выложить заново",
     "ig": "Instagram не даёт править подпись — правь в приложении",
     "fa": "Fur Affinity не даёт править загруженную работу — правь на сайте",
-    "e6": "e621 не даёт править пост — правь на сайте",
+    "e6": "Описание, Source и рейтинг через e621 API",
     "pt": "У Patreon нет API для правки постов",
     "ss": "У SubscribeStar нет API для правки постов",
 }
 
 
-async def edit_published(db, bot, tid, text, original):
+async def edit_published(db, bot, tid, text, original, title: str = "", source: str = ""):
     from . import posting, net, networks, atproto
     row = await (await db.execute(
-        "SELECT t.*,p.ptype FROM post_targets t JOIN posts p ON p.id=t.post_id WHERE t.id=?", (tid,))).fetchone()
+        "SELECT t.*,p.ptype,p.title AS post_title,p.adult,p.cover,p.source FROM post_targets t JOIN posts p ON p.id=t.post_id WHERE t.id=?", (tid,))).fetchone()
     if not row or not editable(dict(row)):
         raise ValueError("Открой публикацию в соцсети для редактирования")
     t = dict(row)
@@ -643,10 +664,18 @@ async def edit_published(db, bot, tid, text, original):
             try:
                 if platform == "vk":
                     await posting.edit_wall(db, acc, st, settings, proxy, text)
+                    if title and st.get("video"):
+                        await posting.vk_video_edit(db, acc, st["video"], settings, text, title=title, proxy=proxy)
+                elif platform == "yt":
+                    await posting.yt_edit(db, acc, st, settings, text, title=title or cap.get("title") or t["post_title"], proxy=proxy)
+                elif platform == "e6":
+                    await networks.e6_edit(db, acc, st, settings, text=text,
+                                           source=source or cap.get("source") or t.get("source") or "",
+                                           rating=networks.e6_rating(t.get("adult") or ""), proxy=proxy)
                 elif platform == "x":
                     await posting.edit_tweet(db, acc, st, settings, proxy, text)
                 elif platform == "pn":
-                    await networks.edit_pin(db, acc, st, settings, proxy, text)
+                    await networks.edit_pin(db, acc, st, settings, proxy, text, title=title or cap.get("title") or "")
                 elif platform == "bs":
                     await atproto.edit_post(db, acc, st, proxy, text)
                 else:
@@ -662,17 +691,64 @@ async def edit_published(db, bot, tid, text, original):
                 raise ValueError(f"Не удалось изменить {acc['name']}. {why}. Обновлено профилей: {done}") from exc
             done += 1
     cap["text"] = text
+    if title:
+        cap["title"] = title.strip()[:200]
+    if source:
+        cap["source"] = source.strip()[:500]
     if t["platform"] == "vk":
         cap["wall_text"] = text
     await db.execute("UPDATE post_targets SET caption=?, updated_at=? WHERE id=? AND status='done'",
                      (json.dumps(cap, ensure_ascii=False), dbm.now(), tid))
+    if title:
+        await db.execute("UPDATE posts SET title=? WHERE id=?", (title.strip()[:200], t["post_id"]))
+    if source:
+        await db.execute("UPDATE posts SET source=? WHERE id=?", (source.strip()[:500], t["post_id"]))
     await db.commit()
 
 
 async def update_caption(db, target_id: int, caption: dict):
-    await db.execute("UPDATE post_targets SET caption=?, updated_at=? WHERE id=? AND status IN ('scheduled','queued','ready','error')",
-                     (json.dumps(caption, ensure_ascii=False), dbm.now(), target_id))
+    row = await (await db.execute("SELECT caption,status FROM post_targets WHERE id=?", (target_id,))).fetchone()
+    if not row:
+        raise ValueError("Публикация не найдена")
+    if row[1] not in ("scheduled", "ready", "error"):
+        raise ValueError("Публикация уже отправляется. Дождись результата и измени её после публикации")
+    current = json.loads(row[0] or "{}")
+    current.update(caption)
+    await db.execute("UPDATE post_targets SET caption=?, updated_at=? WHERE id=?",
+                     (json.dumps(current, ensure_ascii=False), dbm.now(), target_id))
     await db.commit()
+
+
+async def apply_post_cover(db, pid: int, cover: str) -> list[str]:
+    """Установить новую обложку у уже опубликованных видео YouTube и VK."""
+    from . import posting
+    cur = await db.execute(
+        "SELECT t.id,t.platform,t.state,t.ext_id FROM post_targets t WHERE t.post_id=? "
+        "AND t.platform IN ('yt','vk') AND t.status IN ('done','edited','limited')", (pid,))
+    rows = [dict(r) for r in await cur.fetchall()]
+    if not rows:
+        return []
+    settings = await dbm.get_settings(db)
+    proxy = social.proxy_url(settings)
+    errors = []
+    for target in rows:
+        accounts = {str(a["id"]): a for a in await social.publish_accounts(db, target["platform"])}
+        state = json.loads(target.get("state") or "{}")
+        for key, st in state.get("accs", {}).items():
+            acc = accounts.get(key)
+            if not acc:
+                errors.append(f"{PLATFORMS[target['platform']]['name']}: профиль отключён")
+                continue
+            try:
+                if target["platform"] == "yt":
+                    video_id = st.get("video") or str(st.get("ext") or target.get("ext_id") or "").split(":")[-1]
+                    if not await posting.yt_thumbnail(db, acc, video_id, cover, settings, proxy):
+                        raise posting.PostError("нужны JPEG или PNG до 2 МБ и подтверждённый канал")
+                elif st.get("video"):
+                    await posting.vk_video_cover(db, acc, {"cover": cover}, st, settings, proxy)
+            except Exception as exc:
+                errors.append(f"{acc.get('name') or PLATFORMS[target['platform']]['name']}: {exc}")
+    return errors
 
 
 async def prepare_edit(db, target_id: int, text: str) -> dict:
@@ -800,7 +876,7 @@ async def tick(db, bot, http=None):
                      "WHERE status='scheduled' AND post_id IN (SELECT id FROM posts WHERE publish_at <= ?)", (now, now))
     await db.commit()
     cur = await db.execute("SELECT t.*, p.title, p.text, p.file, p.file_name, p.token, p.width, p.height, p.duration, p.file_size, "
-                           "p.ptype, p.files, p.adult, p.tags, p.source, p.kind, p.pn_account, p.pn_board FROM post_targets t JOIN posts p ON p.id=t.post_id "
+                           "p.ptype, p.files, p.adult, p.tags, p.source, p.kind, p.pn_account, p.pn_board, p.cover FROM post_targets t JOIN posts p ON p.id=t.post_id "
                            "WHERE t.status IN ('queued','processing') AND t.mode='auto'")
     for t in [dict(r) for r in await cur.fetchall()]:
         if not await (await db.execute("SELECT 1 FROM post_targets WHERE id=? AND status IN ('queued','processing')",

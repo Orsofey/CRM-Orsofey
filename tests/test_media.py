@@ -79,7 +79,7 @@ class MediaTests(unittest.IsolatedAsyncioTestCase):
             meta = req.await_args_list[0].kwargs["json"]
             self.assertEqual(meta["status"]["privacyStatus"],"public")
             self.assertEqual((meta["snippet"]["title"],meta["snippet"]["description"]),("title","body"))
-            self.assertTrue(posting._yt_done({},net.Resp(200,body='{"id":"abc","status":{"privacyStatus":"private"}}'))["limited"])
+            self.assertTrue((await posting._yt_done({},net.Resp(200,body='{"id":"abc","status":{"privacyStatus":"private"}}')))["limited"])
 
     async def test_x_text(self):
         with patch.object(posting,"x_token",return_value="fake"), \

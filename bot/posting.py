@@ -207,7 +207,7 @@ async def yt_publish(db, acc: dict, t: dict, st: dict, s: dict, proxy=None) -> d
         r = await net.request("PUT", st["session"], headers=dict(h, **{"Content-Range": f"bytes */{size}", "Content-Length": "0"}),
                               body=b"", proxy=proxy, redirects=False)
         if r.status in (200, 201):
-            return _yt_done(st, r)
+            return await _yt_done(st, r, db, acc, t, s, proxy)
         m = re.search(r"bytes=0-(\d+)", r.headers.get("range", ""))
         sent = int(m.group(1)) + 1 if m else 0
     while sent < size:
@@ -215,7 +215,7 @@ async def yt_publish(db, acc: dict, t: dict, st: dict, s: dict, proxy=None) -> d
         r = await net.request("PUT", st["session"], body=_chunk(f["path"], sent, n), proxy=proxy, timeout=900, redirects=False,
                               headers=dict(h, **{"Content-Type": _mime(f, "video"), "Content-Range": f"bytes {sent}-{sent + n - 1}/{size}"}))
         if r.status in (200, 201):
-            return _yt_done(st, r)
+            return await _yt_done(st, r, db, acc, t, s, proxy)
         if r.status != 308:
             st["sent"] = sent
             if r.status in (404, 410):
@@ -227,17 +227,65 @@ async def yt_publish(db, acc: dict, t: dict, st: dict, s: dict, proxy=None) -> d
     raise PostError("YouTube не подтвердил загрузку — нажми «Повторить»")
 
 
-def _yt_done(st: dict, r: net.Resp) -> dict:
+async def yt_thumbnail(db, acc: dict, video_id: str, cover_token: str, s: dict, proxy=None):
+    from . import publish
+    path = publish.media_path(cover_token or "")
+    if not path or os.path.getsize(path) > 2 * 1024 * 1024:
+        return False
+    tok = await google_token(db, acc, s, proxy)
+    mime = _mime({"name": path}, "image")
+    if mime not in ("image/jpeg", "image/png"):
+        return False
+    r = await net.request("POST", "https://www.googleapis.com/upload/youtube/v3/thumbnails/set",
+                          params={"videoId": video_id}, headers={"Authorization": "Bearer " + tok}, proxy=proxy,
+                          files=[("media", os.path.basename(path), path, mime)], timeout=300)
+    return r.ok
+
+
+async def _yt_done(st: dict, r: net.Resp, db=None, acc=None, t=None, s=None, proxy=None) -> dict:
     j = r.json() or {}
     vid = j.get("id")
     if not vid:
         raise PostError("YouTube не вернул ролик — проверь «Творческую студию»")
     note = ""
-    if (j.get("status") or {}).get("privacyStatus") in ("private", "unlisted"):
+    privacy = (j.get("status") or {}).get("privacyStatus")
+    limited = privacy in ("private", "unlisted")
+    if limited:
         note = ("YouTube ограничил доступ к ролику. Проверь статус аудита API. Открой ролик в Творческой студии и сделай "
                 "«Открытый доступ» или подай проект на аудит")
+    if t and t.get("cover") and not await yt_thumbnail(db, acc, vid, t["cover"], s, proxy):
+        note = (note + " Обложку установить не удалось — ролик опубликован без неё").strip()
     st["video"] = vid
-    return {"url": f"https://youtu.be/{vid}", "ext": f"yt:{vid}", "note": note, "limited": bool(note)}
+    return {"url": f"https://youtu.be/{vid}", "ext": f"yt:{vid}", "note": note, "limited": limited}
+
+
+async def yt_details(db, acc: dict, video_id: str, s: dict, proxy=None) -> dict:
+    tok = await google_token(db, acc, s, proxy)
+    r = await net.request("GET", YT_API + "videos", params={"part": "snippet", "id": video_id},
+                          headers={"Authorization": "Bearer " + tok}, proxy=proxy)
+    if not r.ok:
+        raise PostError(_g_err(r, "чтение ролика"))
+    items = (r.json() or {}).get("items") or []
+    if not items:
+        raise PostError("YouTube: ролик не найден или больше не принадлежит этому аккаунту")
+    return items[0].get("snippet") or {}
+
+
+async def yt_edit(db, acc: dict, st: dict, s: dict, text: str, title: str = "", cover: str = "", proxy=None):
+    video_id = st.get("video") or str(st.get("ext") or "").split(":")[-1]
+    if not video_id:
+        raise PostError("YouTube: не помню id ролика")
+    snippet = await yt_details(db, acc, video_id, s, proxy)
+    snippet["title"] = re.sub(r"[<>]", "", title or snippet.get("title") or "Видео")[:100]
+    snippet["description"] = re.sub(r"[<>]", "", text)
+    tok = await google_token(db, acc, s, proxy)
+    body = {"id": video_id, "snippet": snippet}
+    r = await net.request("PUT", YT_API + "videos", params={"part": "snippet"}, headers={"Authorization": "Bearer " + tok},
+                          json=body, proxy=proxy)
+    if not r.ok:
+        raise PostError(_g_err(r, "редактирование"))
+    if cover and not await yt_thumbnail(db, acc, video_id, cover, s, proxy):
+        raise PostError("YouTube: текст сохранён, но обложка не установлена. Нужны JPEG или PNG до 2 МБ и подтверждённый канал")
 
 
 # ================================================================== TikTok (Content Posting API)
@@ -554,6 +602,80 @@ async def edit_wall(db, acc, st, settings, proxy, text):
         raise PostError("VK не подтвердил изменение")
 
 
+async def vk_video_cover(db, acc: dict, t: dict, st: dict, s: dict, proxy=None) -> bool:
+    from . import publish
+    path = publish.media_path(t.get("cover") or "")
+    if not path or not st.get("video"):
+        return False
+    tok = await vk_token(db, acc, s, proxy)
+    owner = int(acc.get("ext") or acc["data"].get("vk_user") or 0)
+    owner_id, video_id = st["video"].split("_")
+    if int(owner_id) != owner:
+        raise PostError("VK: видео принадлежит другому аккаунту")
+    gid = -owner if owner < 0 else None
+    gp = {"group_id": gid} if gid else {}
+    srv = await _vk("photos.getWallUploadServer", tok, proxy, **gp)
+    up = await _vk_upload(srv["upload_url"], "photo", {"name": os.path.basename(path), "path": path}, "image", proxy)
+    ph = await _vk("photos.saveWallPhoto", tok, proxy, photo=up["photo"], server=up["server"], hash=up["hash"], **gp)
+    item = ph[0] if isinstance(ph, list) and ph else ph
+    if not isinstance(item, dict) or not item.get("id"):
+        raise PostError("VK не подтвердил загрузку обложки")
+    await _vk("video.setThumb", tok, proxy, owner_id=owner_id, video_id=video_id, photo_id=item["id"])
+    return True
+
+
+async def vk_video_details(db, acc: dict, video_ref: str, s: dict, proxy=None) -> dict:
+    tok = await vk_token(db, acc, s, proxy)
+    owner = int(acc.get("ext") or acc["data"].get("vk_user") or 0)
+    owner_id, video_id = video_ref.split("_")
+    if int(owner_id) != owner:
+        raise PostError("VK: видео принадлежит другому аккаунту")
+    result = await _vk("video.get", tok, proxy, videos=video_ref)
+    items = (result or {}).get("items") or []
+    if not items:
+        raise PostError("VK: видео не найдено")
+    return items[0]
+
+
+async def vk_video_edit(db, acc: dict, video_ref: str, s: dict, text: str, title: str = "", proxy=None):
+    current = await vk_video_details(db, acc, video_ref, s, proxy)
+    tok = await vk_token(db, acc, s, proxy)
+    owner_id, video_id = video_ref.split("_")
+    await _vk("video.edit", tok, proxy, owner_id=owner_id, video_id=video_id,
+              name=(title or current.get("title") or "Видео")[:120], description=text[:5000])
+
+
+async def vk_content_details(db, acc: dict, item: dict, s: dict, proxy=None) -> dict:
+    ext = item.get("ext_id") or ""
+    video_ref = item.get("video_ext") or (ext if ext.startswith("vkv:") else "")
+    result = {"title": item.get("title") or "", "text": ""}
+    if video_ref:
+        video = await vk_video_details(db, acc, video_ref.split(":", 1)[-1], s, proxy)
+        result.update(title=video.get("title") or result["title"], text=video.get("description") or "")
+    if ext.startswith("vk:"):
+        tok = await vk_token(db, acc, s, proxy)
+        response = await _vk("wall.getById", tok, proxy, posts=ext[3:])
+        posts = response.get("items") if isinstance(response, dict) else response
+        if not posts:
+            raise PostError("VK: запись не найдена")
+        result["text"] = posts[0].get("text") or result["text"]
+    return result
+
+
+async def vk_content_edit(db, acc: dict, item: dict, s: dict, text: str, title: str = "", cover: str = "", proxy=None):
+    ext = item.get("ext_id") or ""
+    video_ref = item.get("video_ext") or (ext if ext.startswith("vkv:") else "")
+    if ext.startswith("vk:"):
+        await edit_wall(db, acc, {"ext": ext}, s, proxy, text)
+    if video_ref:
+        ref = video_ref.split(":", 1)[-1]
+        await vk_video_edit(db, acc, ref, s, text, title=title, proxy=proxy)
+        if cover:
+            await vk_video_cover(db, acc, {"cover": cover}, {"video": ref}, s, proxy)
+    elif cover:
+        raise PostError("VK: обложку можно установить только у видео")
+
+
 async def vk_publish(db, acc: dict, t: dict, st: dict, s: dict, proxy=None) -> dict:
     tok = await vk_token(db, acc, s, proxy)
     owner = int(acc.get("ext") or acc["data"].get("vk_user") or 0)
@@ -573,6 +695,11 @@ async def vk_publish(db, acc: dict, t: dict, st: dict, s: dict, proxy=None) -> d
             if not vid or int(v.get("owner_id") or owner) != owner:
                 raise PostError("VK не подтвердил загрузку видео на выбранную страницу")
             st["video"] = f"{owner}_{vid}"
+            if t.get("cover"):
+                try:
+                    await vk_video_cover(db, acc, t, st, s, proxy)
+                except PostError as exc:
+                    log.warning("VK cover was not applied: %s", exc)
             # Save the attachment before posting to the wall on the next worker tick.
             return {"wait": True}
     attach = ["video" + st["video"]] if t["ptype"] == "video" else []

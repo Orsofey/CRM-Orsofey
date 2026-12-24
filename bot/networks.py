@@ -661,6 +661,21 @@ async def e6_publish(db, acc: dict, t: dict, state: dict, proxy=None) -> dict:
     return {"url": f"{E6}/posts/{first}", "ext": f"e6:{first}"}
 
 
+async def e6_edit(db, acc: dict, st: dict, s: dict, text: str = "", source: str = "", rating: str = "", proxy=None):
+    pid = str(st.get("ext") or "").split(":")[-1]
+    if not pid:
+        raise NetError("e621: не помню id поста")
+    data = {"post[description]": text, "post[source]": source}
+    if rating:
+        if rating not in ("s", "q", "e"):
+            raise NetError("e621: недопустимый рейтинг")
+        data["post[rating]"] = rating
+    r = await _e6_request("PATCH", E6 + f"/posts/{pid}.json", data=data, headers=_e6_headers(acc["data"]), proxy=proxy)
+    if not r.ok:
+        detail = (r.json() or {}).get("message") if isinstance(r.json(), dict) else r.text[:120]
+        raise NetError(f"e621: не удалось изменить пост ({r.status}): {detail or 'проверь права'}")
+
+
 # ================================================================== SubscribeStar
 def ss_base(s: dict) -> str:
     return "https://www.subscribestar." + ("adult" if s.get("ss_domain") == "adult" else "com")

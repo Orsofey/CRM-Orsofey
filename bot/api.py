@@ -292,6 +292,29 @@ async def handle(db, ctx: Ctx, method: str, path: str, q: dict, body: dict) -> t
         except social.SyncError as e:
             return 400, {"error": str(e)}
     # ---------------- Публикация
+    if path == "/api/calendar/content":
+        from . import calendar
+        try:
+            if method == "GET":
+                item = await calendar.get_external(db, str(q.get("code") or ""))
+                return (200, item) if item else (404, {"error": "Ролик не найден"})
+            if method == "POST":
+                await calendar.update_external(db, str(body.get("code") or ""), body)
+                return 200, {"ok": True}
+        except (ValueError, posting.PostError) as exc:
+            return 400, {"error": str(exc)}
+    if path == "/api/calendar":
+        from . import calendar
+        if method == "GET":
+            return 200, {"items": await calendar.list_items(db), "stages": calendar.STAGES}
+        if method == "POST":
+            try:
+                if body.get("id"):
+                    warnings = await calendar.update_item(db, _int(body.get("id")), body)
+                    return 200, {"ok": True, "warnings": warnings}
+                return 200, {"id": await calendar.create_idea(db, body)}
+            except ValueError as exc:
+                return 400, {"error": str(exc)}
     if method == "GET" and path == "/api/post/tiktok":
         from . import posting
         settings = await dbm.get_settings(db)
@@ -313,7 +336,7 @@ async def handle(db, ctx: Ctx, method: str, path: str, q: dict, body: dict) -> t
         s = await dbm.get_settings(db)
         auto = await publish.auto_available(db)
         ch = await publish.channel_for_posts(db)
-        return 200, {"items": await publish.list_posts(db), "auto": auto, "post_channel": str(ch or ""),
+        return 200, {"items": await publish.list_posts(db, open_only=q.get("open") == "1"), "auto": auto, "post_channel": str(ch or ""),
                      "support": publish.SUPPORT, "notes": {f"{p}:{t}": n for (p, t), n in publish.NOTES.items()},
                      "ptypes": publish.PTYPES, "order": publish.ORDER, "adult": publish.ADULT, "adult_block": publish.ADULT_BLOCK,
                      "adult_levels": publish.ADULT_LEVELS, "multi": list(publish.MULTI),
@@ -359,7 +382,8 @@ async def handle(db, ctx: Ctx, method: str, path: str, q: dict, body: dict) -> t
                 return 400, {"error": why}
         elif action == "edit":
             try:
-                await publish.edit_published(db, ctx.bot, tid, str(body.get("text") or ""), body.get("original"))
+                await publish.edit_published(db, ctx.bot, tid, str(body.get("text") or ""), body.get("original"),
+                                             title=str(body.get("title") or ""), source=str(body.get("source") or ""))
             except ValueError as exc:
                 return 400, {"error": str(exc)}
         elif action == "edit_prepare":
@@ -375,7 +399,11 @@ async def handle(db, ctx: Ctx, method: str, path: str, q: dict, body: dict) -> t
             except (ValueError, posting.PostError) as exc:
                 return 400, {"error": str(exc)}
         elif action == "caption" and isinstance(body.get("caption"), dict):
-            await publish.update_caption(db, tid, {k: str(v) for k, v in body["caption"].items() if k in ("title", "text")})
+            try:
+                await publish.update_caption(db, tid, {k: str(v) for k, v in body["caption"].items()
+                                                       if k in ("title", "text", "source", "tags", "link")})
+            except ValueError as exc:
+                return 400, {"error": str(exc)}
         else:
             return 400, {"error": "Неизвестное действие"}
         return 200, {"ok": True}
