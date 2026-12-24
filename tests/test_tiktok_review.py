@@ -1,5 +1,6 @@
 import hashlib
 import hmac
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -8,6 +9,7 @@ from unittest.mock import patch
 from aiohttp.test_utils import TestClient, TestServer
 
 from bot import calendar, db, publish, runtime, web, workspaces
+from bot.config import _public_url
 
 
 class TikTokReviewTests(unittest.IsolatedAsyncioTestCase):
@@ -39,6 +41,11 @@ class TikTokReviewTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await calendar_response.json())["items"], [])
         reviewer_db = await workspaces.get_db(workspaces.REVIEWER_WS)
         self.assertEqual(await db.get_setting(reviewer_db, "ws_name", ""), "TikTok Review")
+
+    async def test_amvera_tech_domain_migrates_to_dev(self):
+        with patch.dict(os.environ, {"PUBLIC_URL": "https://orsofeybot-orsofey.mia0.amvera.tech/"}):
+            self.assertEqual(_public_url(), "https://orsofeybot-orsofey.mia0.amvera.dev")
+            self.assertEqual(os.environ["PUBLIC_URL"], "https://orsofeybot-orsofey.mia0.amvera.dev")
 
     async def test_media_allows_tiktok_studio_download(self):
         with tempfile.TemporaryDirectory() as tmp:

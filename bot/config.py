@@ -19,6 +19,15 @@ def _f(name: str, default: str) -> float:
         return float(default)
 
 
+def _public_url() -> str:
+    value = os.getenv("PUBLIC_URL", "").strip().rstrip("/")
+    # Amvera 24.12.2026: бесплатные домены .amvera.tech заменены на .amvera.dev.
+    if value.endswith(".amvera.tech"):
+        value = value[:-len(".tech")] + ".dev"
+        os.environ["PUBLIC_URL"] = value
+    return value
+
+
 @dataclass(frozen=True)
 class Config:
     token: str = os.getenv("BOT_TOKEN", "")
@@ -48,7 +57,7 @@ class Config:
     # Через сколько часов без следующего шага человек считается «обвалившимся» (и получает напоминание)
     drop_hours: float = _f("DROP_HOURS", "24")
     # Адрес, по которому открывается панель CRM (домен проекта на Amvera), без слэша в конце
-    public_url: str = os.getenv("PUBLIC_URL", "").strip().rstrip("/")
+    public_url: str = _public_url()
     port: int = int(os.getenv("PORT", "8080") or 8080)
     # Необязательный пароль для входа в панель (без него вход — по коду из команды /panel в боте)
     panel_password: str = os.getenv("PANEL_PASSWORD", "").strip()
