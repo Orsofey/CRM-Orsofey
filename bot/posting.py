@@ -271,13 +271,15 @@ async def yt_details(db, acc: dict, video_id: str, s: dict, proxy=None) -> dict:
     return items[0].get("snippet") or {}
 
 
-async def yt_edit(db, acc: dict, st: dict, s: dict, text: str, title: str = "", cover: str = "", proxy=None):
+async def yt_edit(db, acc: dict, st: dict, s: dict, text: str, title: str = "", cover: str = "", tags=None, proxy=None):
     video_id = st.get("video") or str(st.get("ext") or "").split(":")[-1]
     if not video_id:
         raise PostError("YouTube: не помню id ролика")
     snippet = await yt_details(db, acc, video_id, s, proxy)
     snippet["title"] = re.sub(r"[<>]", "", title or snippet.get("title") or "Видео")[:100]
     snippet["description"] = re.sub(r"[<>]", "", text)
+    if tags is not None:
+        snippet["tags"] = [item.lstrip("#").strip() for item in re.split(r"[\s,]+", tags or "") if item.strip()][:30]
     tok = await google_token(db, acc, s, proxy)
     body = {"id": video_id, "snippet": snippet}
     r = await net.request("PUT", YT_API + "videos", params={"part": "snippet"}, headers={"Authorization": "Bearer " + tok},

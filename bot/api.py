@@ -297,10 +297,10 @@ async def handle(db, ctx: Ctx, method: str, path: str, q: dict, body: dict) -> t
         from . import calendar
         try:
             if method == "GET":
-                item = await calendar.get_external(db, str(q.get("code") or ""))
+                item = await calendar.get_external(db, str(q.get("code") or ""), bot=ctx.bot)
                 return (200, item) if item else (404, {"error": "Ролик не найден"})
             if method == "POST":
-                await calendar.update_external(db, str(body.get("code") or ""), body)
+                await calendar.update_external(db, str(body.get("code") or ""), body, bot=ctx.bot)
                 return 200, {"ok": True}
         except (ValueError, posting.PostError) as exc:
             return 400, {"error": str(exc)}
@@ -311,13 +311,12 @@ async def handle(db, ctx: Ctx, method: str, path: str, q: dict, body: dict) -> t
         if method == "POST":
             try:
                 if body.get("id"):
-                    warnings = await calendar.update_item(db, _int(body.get("id")), body)
+                    warnings = await calendar.update_item(db, _int(body.get("id")), body, bot=ctx.bot)
                     return 200, {"ok": True, "warnings": warnings}
                 return 200, {"id": await calendar.create_idea(db, body)}
             except ValueError as exc:
                 return 400, {"error": str(exc)}
     if method == "GET" and path == "/api/post/tiktok":
-        from . import posting
         settings = await dbm.get_settings(db)
         creators = []
         for acc in await social.publish_accounts(db, "tt"):

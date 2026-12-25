@@ -661,11 +661,13 @@ async def e6_publish(db, acc: dict, t: dict, state: dict, proxy=None) -> dict:
     return {"url": f"{E6}/posts/{first}", "ext": f"e6:{first}"}
 
 
-async def e6_edit(db, acc: dict, st: dict, s: dict, text: str = "", source: str = "", rating: str = "", proxy=None):
+async def e6_edit(db, acc: dict, st: dict, s: dict, text: str = "", source: str = "", rating: str = "", tags: str = "", proxy=None):
     pid = str(st.get("ext") or "").split(":")[-1]
     if not pid:
         raise NetError("e621: не помню id поста")
     data = {"post[description]": text, "post[source]": source}
+    if tags:
+        data["post[tag_string]"] = tags
     if rating:
         if rating not in ("s", "q", "e"):
             raise NetError("e621: недопустимый рейтинг")

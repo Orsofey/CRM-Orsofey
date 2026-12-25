@@ -3,6 +3,7 @@
 Одна запись posts = одна карточка. Цели post_targets показываются внутри неё.
 Синхронизированные content-ролики добавляются только если их метки нет среди целей поста.
 """
+import json
 import re
 from . import db as dbm, publish, posting, social
 
@@ -41,7 +42,7 @@ async def list_items(db, limit: int = 500) -> list[dict]:
 
     # Ролики, добавленные не через кросспостинг. Метки целей уже представлены карточкой posts.
     cur = await db.execute(
-        "SELECT code,platform,kind,title,url,cover,ext_id,video_ext,published_at,created_at,account,synced FROM content "
+        "SELECT code,platform,kind,title,url,cover,ext_id,video_ext,published_at,created_at,account,synced,description,tags FROM content "
         "WHERE code NOT IN (SELECT code FROM post_targets WHERE code IS NOT NULL) "
         "AND (COALESCE(url,'')!='' OR ext_id IS NOT NULL OR published_at IS NOT NULL) "
         "ORDER BY COALESCE(published_at,created_at,0) DESC LIMIT 1000")
@@ -86,12 +87,58 @@ async def create_idea(db, data: dict) -> int:
     return cur.lastrowid
 
 
-async def update_item(db, pid: int, data: dict) -> list[str]:
+def _with_tags(text: str, old_tags: str, new_tags: str) -> str:
+    text, old_tags, new_tags = (text or "").strip(), (old_tags or "").strip(), (new_tags or "").strip()
+    if old_tags and old_tags in text:
+        return text.replace(old_tags, new_tags).strip()
+    if new_tags and new_tags not in text:
+        return (text + "\n\n" + new_tags).strip()
+    return text
+
+
+async def _sync_captions(db, pid: int, data: dict, bot=None) -> list[str]:
+    """Обновить подписи всех целей, применив изменения к опубликованным через доступные API."""
+    cur = await db.execute("SELECT * FROM post_targets WHERE post_id=?", (pid,))
+    warnings = []
+    for row in [dict(r) for r in await cur.fetchall()]:
+        if row["status"] == "deleted":
+            continue
+        cap = json.loads(row["caption"] or "{}")
+        original = cap.get("wall_text", cap.get("text", ""))
+        old_tags = cap.get("tags") or ""
+        if "title" in data:
+            cap["title"] = data["title"]
+        if "tags" in data:
+            cap["tags"] = data["tags"]
+        if "text" in data or "tags" in data:
+            cap["text"] = _with_tags(data.get("text", original), old_tags, data.get("tags", old_tags))
+        if row["platform"] == "vk":
+            cap["wall_text"] = cap.get("text", "")
+        if row["status"] in ("scheduled", "ready", "error"):
+            await publish.update_caption(db, row["id"], cap)
+            continue
+        if row["status"] not in ("done", "edited", "limited"):
+            continue
+        if publish.editable(row):
+            try:
+                await publish.edit_published(db, bot, row["id"], cap.get("text", ""), original,
+                                             title=cap.get("title") or data.get("title") or "", source=cap.get("source") or "")
+            except Exception as exc:
+                warnings.append(f"{publish.PLATFORMS[row['platform']]['name']}: {exc}")
+        else:
+            await db.execute("UPDATE post_targets SET caption=?,status='edited',updated_at=? WHERE id=?",
+                             (json.dumps(cap, ensure_ascii=False), dbm.now(), row["id"]))
+            warnings.append(f"{publish.PLATFORMS[row['platform']]['name']}: примени новый текст вручную")
+    await db.commit()
+    return warnings
+
+
+async def update_item(db, pid: int, data: dict, bot=None) -> list[str]:
     current = await publish.get_post(db, pid)
     if not current:
         raise ValueError("Публикация не найдена")
     fields, values = [], []
-    for key in ("title", "text", "publish_at", "cover"):
+    for key in ("title", "text", "tags", "publish_at", "cover"):
         if key not in data:
             continue
         fields.append(f"{key}=?")
@@ -103,15 +150,20 @@ async def update_item(db, pid: int, data: dict) -> list[str]:
         elif key == "publish_at":
             values.append(int(data.get(key) or 0) or dbm.now())
         else:
-            values.append(str(data.get(key) or "").strip()[:200 if key == "title" else 5000])
+            limit = 200 if key == "title" else 1000 if key == "tags" else 5000
+            values.append(str(data.get(key) or "").strip()[:limit])
     if not fields:
         return []
     values.append(pid)
     await db.execute("UPDATE posts SET " + ",".join(fields) + " WHERE id=?", values)
     await db.commit()
+    warnings = await _sync_captions(db, pid, data, bot) if any(key in data for key in ("title", "text", "tags")) else []
     if "cover" in data and str(data.get("cover") or "") != (current.get("cover") or "") and data.get("cover"):
-        return await publish.apply_post_cover(db, pid, str(data["cover"]))
-    return []
+        warnings.extend(await publish.apply_post_cover(db, pid, str(data["cover"])))
+    if "publish_at" in data and int(data["publish_at"] or 0) != int(current.get("publish_at") or 0) \
+            and any(t["status"] in ("done", "edited", "limited") for t in current["targets"]):
+        warnings.append("Дата в календаре изменена; время публикации в соцсети остаётся прежним")
+    return warnings
 
 
 async def _external_account(db, item: dict) -> dict:
@@ -123,7 +175,7 @@ async def _external_account(db, item: dict) -> dict:
     return account
 
 
-async def get_external(db, code: str) -> dict | None:
+async def get_external(db, code: str, bot=None) -> dict | None:
     cur = await db.execute("SELECT * FROM content WHERE code=?", (code,))
     row = await cur.fetchone()
     if not row:
@@ -131,9 +183,10 @@ async def get_external(db, code: str) -> dict | None:
     item = dict(row)
     key = PLATFORM_KEYS.get(item.get("platform"), "")
     result = {"code": code, "platform": item.get("platform"), "key": key, "title": item.get("title") or "",
-              "text": "", "url": item.get("url") or "", "cover_url": item.get("cover") or "",
+              "text": item.get("description") or "", "tags": item.get("tags") or "", "url": item.get("url") or "",
+              "cover_url": item.get("cover") or "", "publish_at": item.get("published_at") or item.get("created_at") or 0,
               "can_api": False, "reason": publish.EDIT_HINT.get(key, "Измени публикацию в соцсети")}
-    if key not in ("yt", "vk"):
+    if key not in ("yt", "vk", "tg"):
         return result
     try:
         account = await _external_account(db, item)
@@ -141,39 +194,62 @@ async def get_external(db, code: str) -> dict | None:
         proxy = social.proxy_url(settings)
         if key == "yt":
             snippet = await posting.yt_details(db, account, (item.get("ext_id") or "").split(":")[-1], settings, proxy)
-            result.update(title=snippet.get("title") or result["title"], text=snippet.get("description") or "")
-        else:
+            result.update(title=snippet.get("title") or result["title"], text=snippet.get("description") or result["text"],
+                          tags=" ".join(snippet.get("tags") or result["tags"].split()))
+        elif key == "vk":
             result.update(await posting.vk_content_details(db, account, item, settings, proxy))
+        else:
+            if not bot:
+                raise ValueError("Telegram-бот недоступен для редактирования")
         result["can_api"] = True
     except (ValueError, posting.PostError) as exc:
         result["error"] = str(exc)
     return result
 
 
-async def update_external(db, code: str, data: dict):
+async def update_external(db, code: str, data: dict, bot=None):
     cur = await db.execute("SELECT * FROM content WHERE code=?", (code,))
     row = await cur.fetchone()
     if not row:
         raise ValueError("Ролик не найден")
     item = dict(row)
     key = PLATFORM_KEYS.get(item.get("platform"), "")
-    if key not in ("yt", "vk"):
-        raise ValueError(publish.EDIT_HINT.get(key, "Эта соцсеть не даёт изменить публикацию через API"))
     title = str(data.get("title") or "").strip()[:200]
     text = str(data.get("text") or "").strip()[:5000]
+    tags = re.sub(r"\s+", " ", str(data.get("tags") or "").strip())[:1000]
     if not title:
         raise ValueError("Напиши название")
+    text = _with_tags(text, item.get("tags") or "", tags)
     cover = str(data.get("cover") or "").strip()
     if cover:
         publish.cover_path(cover)
-    account = await _external_account(db, item)
-    settings = await dbm.get_settings(db)
-    proxy = social.proxy_url(settings)
-    if key == "yt":
-        await posting.yt_edit(db, account, {"ext": item.get("ext_id") or ""}, settings, text,
-                              title=title, cover=cover, proxy=proxy)
-    else:
-        await posting.vk_content_edit(db, account, item, settings, text, title=title, cover=cover, proxy=proxy)
+        if key not in ("yt", "vk"):
+            raise ValueError(f"{item.get('platform')}: обложка видео через API не меняется")
+    if key in ("yt", "vk", "tg"):
+        account = await _external_account(db, item)
+        settings = await dbm.get_settings(db)
+        proxy = social.proxy_url(settings)
+        if key == "yt":
+            await posting.yt_edit(db, account, {"ext": item.get("ext_id") or ""}, settings, text,
+                                  title=title, cover=cover, tags=tags, proxy=proxy)
+        elif key == "vk":
+            await posting.vk_content_edit(db, account, item, settings, text, title=title, cover=cover, proxy=proxy)
+        elif key == "tg" and bot:
+            message_id = int((item.get("ext_id") or "").rsplit("/", 1)[-1])
+            chat_id = (item.get("account") and account["data"].get("chat_id")) or account.get("ext")
+            if not chat_id:
+                raise ValueError("Telegram: не помню id канала — обнови аккаунт в Настройках")
+            if len(text) > (1024 if item.get("kind") in ("Видео", "Фото") else 4096):
+                raise ValueError("Telegram: слишком длинный текст")
+            try:
+                if item.get("kind") in ("Видео", "Фото"):
+                    await bot.edit_message_caption(chat_id=chat_id, message_id=message_id, caption=text)
+                else:
+                    await bot.edit_message_text(chat_id=chat_id, message_id=message_id, text=text)
+            except Exception as exc:
+                raise ValueError(f"Telegram: {exc}") from exc
     cover_url = publish.file_url({"token": cover, "name": "cover.jpg"}) if cover else item.get("cover")
-    await db.execute("UPDATE content SET title=?,cover=? WHERE code=?", (title, cover_url, code))
+    publish_at = int(data.get("publish_at") or 0) or item.get("published_at") or item.get("created_at")
+    await db.execute("UPDATE content SET title=?,description=?,tags=?,cover=?,published_at=? WHERE code=?",
+                     (title, text, tags, cover_url, publish_at, code))
     await db.commit()

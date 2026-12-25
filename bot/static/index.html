@@ -1969,7 +1969,9 @@ async function viewCalendar(v){
   v.querySelectorAll("[data-cal-stage]").forEach(b=>b.onclick=()=>{S.calStage=b.dataset.calStage;render()});
   v.querySelectorAll("[data-cal-entry]").forEach(b=>b.onclick=()=>{
     const [kind,...rest]=b.dataset.calEntry.split(":");
-    if(kind==="content")openExternalContent(rest.join(":"));else openPost(+rest[0]);
+    if(kind==="content")openExternalContent(rest.join(":"));
+    else{const id=+rest[0],item=d.items.find(p=>p.entry_type==="post"&&p.id===id);
+      if(item&&!item.targets.length)openIdeaComposer(id);else openPost(id);}
   });
 }
 function calendarIdeaForm(){
@@ -2016,29 +2018,33 @@ function externalRelated(code){
 
 async function openExternalContent(code){
   let d;try{d=await api("/api/calendar/content?code="+encodeURIComponent(code))}catch(e){return toast(e.message)}
-  const related=externalRelated(code);
+  const related=externalRelated(code),hasCover=["yt","vk"].includes(d.key);
   openSheet(`<div class="row"><h2 style="flex:1">${pic(d.key,"sm",0)} ${esc(d.title||"Публикация")}</h2><button class="iconbtn" data-close>${ICON.close}</button></div>
     <div class="muted mt8">${esc(d.platform)} · вне кросспостинга</div>
     ${d.cover_url?`<img src="${esc(d.cover_url)}" alt="Обложка" class="mt12" style="width:100%;border-radius:14px">`:""}
-    ${d.can_api?`<label class="f">Название</label><input class="field" id="ecTitle" maxlength="200" value="${esc(d.title)}">
-      <label class="f">${d.key==="vk"?"Описание видео и текст записи":"Описание"}</label><textarea class="field" id="ecText" rows="9">${esc(d.text)}</textarea>
-      <div class="row wrap mt12"><button class="btn ghost small" id="ecCoverPick">Сменить обложку</button><input type="file" id="ecCover" accept="image/jpeg,image/png" hidden><span class="muted" id="ecCoverStatus" style="font-size:12px">JPEG или PNG до 2 МБ</span></div>
-      <div id="ecAlert" class="mt8" style="color:var(--bad)"></div><div class="row wrap mt12"><button class="btn" id="ecSave">Сохранить в ${esc(d.platform)}</button>
-      ${d.url?`<a class="btn ghost" href="${esc(d.url)}" target="_blank" rel="noopener">Открыть публикацию</a>`:""}</div>`
-    :`<p class="hint mt12">${esc(d.reason)}</p>${d.error?`<p class="hint">${esc(d.error)}</p>`:""}
-      ${d.url?`<a class="btn mt8" href="${esc(d.url)}" target="_blank" rel="noopener">Открыть и изменить в ${esc(d.platform)}</a>`:""}`}
+    <label class="f">Название</label><input class="field" id="ecTitle" maxlength="200" value="${esc(d.title)}">
+    <label class="f">Описание</label><textarea class="field" id="ecText" rows="8">${esc(d.text)}</textarea>
+    <label class="f">Хештеги</label><input class="field" id="ecTags" maxlength="1000" value="${esc(d.tags)}" placeholder="#ai #video">
+    <label class="f">Дата и время в календаре</label><input class="field" id="ecWhen" type="datetime-local">
+    ${hasCover?`<div class="row wrap mt12"><button class="btn ghost small" id="ecCoverPick">Сменить обложку</button><input type="file" id="ecCover" accept="image/jpeg,image/png" hidden><span class="muted" id="ecCoverStatus" style="font-size:12px">JPEG или PNG до 2 МБ</span></div>`:""}
+    <p class="hint mt8">${d.can_api?"Изменения также отправятся в "+esc(d.platform)+". Время самой публикации в соцсети не меняется":esc(d.reason)+". Сохраню изменения в CRM; в соцсети примени их вручную"}</p>
+    <div id="ecAlert" class="mt8" style="color:var(--bad)"></div><div class="row wrap mt12"><button class="btn" id="ecSave">${d.can_api?"Сохранить в "+esc(d.platform):"Сохранить в CRM"}</button>
+    ${d.url?`<a class="btn ghost" href="${esc(d.url)}" target="_blank" rel="noopener">Открыть публикацию</a>`:""}</div>
     ${related.length?`<div class="mt12"><div class="muted">Этот ролик в других сетях</div><div class="chips mt8">${related.map(item=>`<button class="chip" data-related="${esc(item.code)}">${pic(item.key,"sm",0)} ${esc(item.platform)}</button>`).join("")}</div></div>`:""}`);
   $("#sheet").querySelectorAll("[data-related]").forEach(btn=>btn.onclick=()=>openExternalContent(btn.dataset.related));
-  if(!d.can_api)return;
-  let cover="";
-  $("#ecCoverPick").onclick=()=>$("#ecCover").click();
-  $("#ecCover").onchange=async()=>{
-    try{cover=await uploadImage($("#ecCover").files[0],text=>$("#ecCoverStatus").textContent=text)}catch(e){$("#ecCoverStatus").textContent=e.message}
-  };
+  let cover="",localDate=new Date(d.publish_at*1000);localDate.setSeconds(0,0);
+  $("#ecWhen").value=new Date(localDate-localDate.getTimezoneOffset()*60000).toISOString().slice(0,16);
+  if(hasCover){
+    $("#ecCoverPick").onclick=()=>$("#ecCover").click();
+    $("#ecCover").onchange=async()=>{
+      try{cover=await uploadImage($("#ecCover").files[0],text=>$("#ecCoverStatus").textContent=text)}catch(e){$("#ecCoverStatus").textContent=e.message}
+    };
+  }
   $("#ecSave").onclick=async()=>{
     const btn=$("#ecSave");btn.disabled=true;$("#ecAlert").textContent="";
-    try{await api("/api/calendar/content",{code,title:$("#ecTitle").value,text:$("#ecText").value,cover});
-      closeSheet();toast("Изменения сохранены в "+d.platform);render();
+    try{await api("/api/calendar/content",{code,title:$("#ecTitle").value,text:$("#ecText").value,tags:$("#ecTags").value,
+      publish_at:Math.floor(new Date($("#ecWhen").value).getTime()/1000),cover});
+      closeSheet();toast(d.can_api?"Изменения сохранены в "+d.platform:"Изменения сохранены в CRM");render();
     }catch(e){$("#ecAlert").textContent=e.message;btn.disabled=false}
   };
 }
@@ -2750,6 +2756,14 @@ function pvRender(p, o){
   return "";
 }
 
+async function openIdeaComposer(id){
+  if(!S.pubmeta)S.pubmeta=await api("/api/posts?open=1");
+  const p=await api("/api/post?id="+id),dt=new Date(p.publish_at*1000),fat=new Date(dt-dt.getTimezoneOffset()*60000).toISOString().slice(0,16);
+  postForm({fromIdea:id,manualMode:false,time:Date.now(),values:{ftitle:p.title||"",ftext:p.text||"",fkw:p.keyword||"",ftags:p.tags||"",fsource:p.source||"",flink:"",fat},
+    files:[],ptype:p.media.length?p.ptype:"video",kind:p.kind,adult:p.adult||"",custom:false,cover:p.cover||"",when:"later",
+    platforms:[...(S.pubmeta.default_platforms||[])],prevTab:null,editTab:null,captions:{}});
+}
+
 async function openPost(id){
   if(!S.pubmeta){try{S.pubmeta=await api("/api/posts?open=1")}catch(e){return toast(e.message)}}
   let p; try{ p = await api("/api/post?id="+id); }catch(e){ return; }
@@ -2774,9 +2788,11 @@ async function openPost(id){
     ${!p.targets.length?`<button class="btn big mt12" id="pcontinue">${p.media.length?"Выбрать соцсети и запланировать":"Снять и загрузить ролик"}</button>`:""}
     ${p.cover_url?`<div class="mt8"><img src="${esc(p.cover_url)}" alt="Обложка" style="width:240px;max-width:100%;border-radius:12px;display:block"></div>`:""}
     ${metrics}
-    <details class="mt8" id="editSchedule"><summary class="muted" style="cursor:pointer">Изменить название, дату или обложку</summary>
-      <div class="hint">Обложка также отправится в опубликованные YouTube и VK. Текст каждой сети меняется отдельно ниже</div>
+    <details class="mt8" id="editSchedule"><summary class="muted" style="cursor:pointer">Редактировать публикацию</summary>
+      <div class="hint">Изменения применятся ко всем целям. Обложка отправится в YouTube и VK; дата публикации в соцсети не меняется</div>
       <label class="f">Название</label><input class="field" id="epTitle" value="${esc(p.title)}">
+      <label class="f">Описание</label><textarea class="field" id="epText" rows="6">${esc(p.text)}</textarea>
+      <label class="f">Хештеги</label><input class="field" id="epTags" maxlength="1000" value="${esc(p.tags)}" placeholder="#ai #video">
       <label class="f">Дата и время</label><input class="field" id="epWhen" type="datetime-local">
       <div class="row wrap mt8"><button class="btn small ghost" id="epCoverPick">Сменить обложку</button><input type="file" id="epCover" accept="image/jpeg,image/png" hidden><span class="muted" id="epCoverStatus" style="font-size:12.5px"></span></div>
       <button class="btn mt8" id="epSave">Сохранить изменения</button></details>
@@ -2784,12 +2800,7 @@ async function openPost(id){
     <div class="row mt12">${p.targets.length?`<button class="btn ghost" id="pcheck">Проверить, вышли ли посты</button>`:""}<div class="spacer"></div><button class="btn small danger" id="pdel">Удалить</button></div>
     ${p.targets.length?`<div class="muted" style="font-size:12.5px;margin-top:6px">CRM сама проверяет соцсети каждые 3 часа и отмечает «Опубликовано», когда найдёт пост по метке, кодовому слову или заголовку.</div>`:""}`);
   const sh = $("#sheet");
-  if($("#pcontinue"))$("#pcontinue").onclick=()=>{
-    const dt=new Date(p.publish_at*1000),fat=new Date(dt-dt.getTimezoneOffset()*60000).toISOString().slice(0,16);
-    postForm({fromIdea:id,manualMode:false,time:Date.now(),values:{ftitle:p.title||"",ftext:p.text||"",fkw:p.keyword||"",ftags:p.tags||"",fsource:p.source||"",flink:"",fat},
-      files:[],ptype:p.media.length?p.ptype:"video",kind:p.kind,adult:p.adult||"",custom:false,cover:p.cover||"",when:"later",
-      platforms:[...(S.pubmeta.default_platforms||[])],prevTab:null,editTab:null,captions:{}});
-  };
+  if($("#pcontinue"))$("#pcontinue").onclick=()=>openIdeaComposer(id);
   let editCoverToken=p.cover||"";
   const localDate=new Date(p.publish_at*1000);localDate.setSeconds(0,0);
   $("#epWhen").value=new Date(localDate-localDate.getTimezoneOffset()*60000).toISOString().slice(0,16);
@@ -2800,7 +2811,8 @@ async function openPost(id){
   };
   $("#epSave").onclick=async()=>{
     const btn=$("#epSave");btn.disabled=true;
-    try{const r=await api("/api/calendar",{id,title:$("#epTitle").value,publish_at:Math.floor(new Date($("#epWhen").value).getTime()/1000),cover:editCoverToken});
+    try{const r=await api("/api/calendar",{id,title:$("#epTitle").value,text:$("#epText").value,tags:$("#epTags").value,
+      publish_at:Math.floor(new Date($("#epWhen").value).getTime()/1000),cover:editCoverToken});
       toast(r.warnings?.length?"Сохранено в CRM, но не везде: "+r.warnings.join(" · "):"Изменения сохранены");openPost(id);
     }catch(e){toast(e.message);btn.disabled=false}
   };

@@ -130,15 +130,18 @@ async def upsert_items(db, items: list[dict], source: str, account: int | None =
                 await db.execute("DELETE FROM content WHERE code=? AND synced=?", (old, source))
         metrics = tuple(int(it.get(k) or 0) for k in ("views", "likes", "comments"))
         rows.append((code, it["platform"], it["kind"], it["title"][:200], it["url"], metrics[0], stamp,
-                     it.get("published_at"), stamp, it["ext_id"], metrics[1], metrics[2], source, account, it.get("cover"), it.get("video_ext")))
+                     it.get("published_at"), stamp, it["ext_id"], metrics[1], metrics[2], source, account, it.get("cover"), it.get("video_ext"),
+                     it.get("description") or it.get("text") or "", it.get("tags") or ""))
         stats.append((code, stamp, *metrics, code, *metrics))
     await db.executemany(
             "INSERT INTO content(code, platform, kind, title, url, keyword, views, views_at, published_at, created_at, "
-            "ext_id, likes, comments, synced, account, cover, video_ext) VALUES(?,?,?,?,?,'',?,?,?,?,?,?,?,?,?,?,?) "
+            "ext_id, likes, comments, synced, account, cover, video_ext, description, tags) VALUES(?,?,?,?,?,'',?,?,?,?,?,?,?,?,?,?,?,?,?) "
             "ON CONFLICT(code) DO UPDATE SET platform=excluded.platform, kind=excluded.kind, "
             "title=CASE WHEN content.title IS NULL OR content.title='' OR content.synced IS NOT NULL THEN excluded.title ELSE content.title END, "
             "url=excluded.url, views=excluded.views, views_at=excluded.views_at, published_at=excluded.published_at, "
-            "ext_id=excluded.ext_id, likes=excluded.likes, comments=excluded.comments, synced=excluded.synced, account=excluded.account, cover=COALESCE(excluded.cover,content.cover), video_ext=COALESCE(excluded.video_ext,content.video_ext)", rows)
+            "ext_id=excluded.ext_id, likes=excluded.likes, comments=excluded.comments, synced=excluded.synced, account=excluded.account, "
+            "cover=COALESCE(excluded.cover,content.cover), video_ext=COALESCE(excluded.video_ext,content.video_ext), "
+            "description=COALESCE(excluded.description,content.description), tags=COALESCE(excluded.tags,content.tags)", rows)
     await db.executemany(
         "INSERT INTO content_stats(code,at,views,likes,comments) SELECT ?,?,?,?,? WHERE NOT EXISTS ("
         "SELECT 1 FROM (SELECT views,likes,comments FROM content_stats WHERE code=? ORDER BY at DESC,id DESC LIMIT 1) "

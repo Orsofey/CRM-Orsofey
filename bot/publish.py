@@ -624,7 +624,7 @@ EDIT_HINT = {
 async def edit_published(db, bot, tid, text, original, title: str = "", source: str = ""):
     from . import posting, net, networks, atproto
     row = await (await db.execute(
-        "SELECT t.*,p.ptype,p.title AS post_title,p.adult,p.cover,p.source FROM post_targets t JOIN posts p ON p.id=t.post_id WHERE t.id=?", (tid,))).fetchone()
+        "SELECT t.*,p.ptype,p.title AS post_title,p.adult,p.cover,p.source,p.tags FROM post_targets t JOIN posts p ON p.id=t.post_id WHERE t.id=?", (tid,))).fetchone()
     if not row or not editable(dict(row)):
         raise ValueError("Открой публикацию в соцсети для редактирования")
     t = dict(row)
@@ -672,11 +672,12 @@ async def edit_published(db, bot, tid, text, original, title: str = "", source: 
                     if title and st.get("video"):
                         await posting.vk_video_edit(db, acc, st["video"], settings, text, title=title, proxy=proxy)
                 elif platform == "yt":
-                    await posting.yt_edit(db, acc, st, settings, text, title=title or cap.get("title") or t["post_title"], proxy=proxy)
+                    await posting.yt_edit(db, acc, st, settings, text, title=title or cap.get("title") or t["post_title"],
+                                          tags=cap.get("tags") or t.get("tags") or "", proxy=proxy)
                 elif platform == "e6":
                     await networks.e6_edit(db, acc, st, settings, text=text,
                                            source=source or cap.get("source") or t.get("source") or "",
-                                           rating=networks.e6_rating(t.get("adult") or ""), proxy=proxy)
+                                           rating=networks.e6_rating(t.get("adult") or ""), tags=cap.get("tags") or t.get("tags") or "", proxy=proxy)
                 elif platform == "x":
                     await posting.edit_tweet(db, acc, st, settings, proxy, text)
                 elif platform == "pn":

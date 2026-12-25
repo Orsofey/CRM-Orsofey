@@ -1,0 +1,91 @@
+import datetime as dt
+import json
+import unittest
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
+from bot import calendar, db, publish, social
+from bot.handlers.channel_posts import remember_channel_post
+
+
+class CalendarEditorTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.conn = await db.connect(":memory:")
+        self.addAsyncCleanup(self.conn.close)
+
+    async def _idea_with_target(self, status="scheduled", platform="tt", mode="auto"):
+        pid = await calendar.create_idea(self.conn, {"title": "Old title", "text": "Old text", "publish_at": 100})
+        caption = json.dumps({"title": "Old title", "text": "Old text #old", "tags": "#old", "tt_options": {"privacy": "SELF_ONLY"}})
+        state = json.dumps({"accs": {"1": {"ext": f"{platform}:1"}}}) if status == "done" else "{}"
+        await self.conn.execute(
+            "INSERT INTO post_targets(post_id,platform,mode,code,caption,status,state) VALUES(?,?,?,?,?,?,?)",
+            (pid, platform, mode, platform + "_test", caption, status, state))
+        await self.conn.commit()
+        return pid
+
+    async def test_pending_editor_updates_title_text_tags_and_date(self):
+        pid = await self._idea_with_target()
+        await calendar.update_item(self.conn, pid, {"title": "New title", "text": "New text", "tags": "#new #ai", "publish_at": 200})
+        post = await publish.get_post(self.conn, pid)
+        target = post["targets"][0]
+        self.assertEqual((post["title"], post["text"], post["tags"], post["publish_at"]), ("New title", "New text", "#new #ai", 200))
+        self.assertEqual(target["caption"]["title"], "New title")
+        self.assertEqual(target["caption"]["text"], "New text\n\n#new #ai")
+        self.assertEqual(target["caption"]["tags"], "#new #ai")
+        self.assertEqual(target["caption"]["tt_options"], {"privacy": "SELF_ONLY"})
+
+    async def test_published_editor_uses_api_and_marks_manual_network(self):
+        pid = await self._idea_with_target(status="done", platform="yt")
+        await self.conn.execute(
+            "INSERT INTO post_targets(post_id,platform,mode,code,caption,status) VALUES(?,'tt','manual','tt_manual',?,'done')",
+            (pid, '{"text":"Old text #old","tags":"#old"}'))
+        await self.conn.commit()
+        with patch.object(publish, "edit_published", new=AsyncMock()) as edit:
+            warnings = await calendar.update_item(self.conn, pid, {"title": "New title", "text": "New text", "tags": "#new"})
+        self.assertEqual(edit.await_count, 1)
+        self.assertTrue(any("примени новый текст вручную" in warning for warning in warnings))
+        manual = next(target for target in (await publish.get_post(self.conn, pid))["targets"] if target["platform"] == "tt")
+        self.assertEqual(manual["status"], "edited")
+        self.assertIn("#new", manual["caption"]["text"])
+
+    async def test_external_telegram_read_and_edit(self):
+        account = await social.add_account(self.conn, "tg", name="Channel", ext="-1002735821538", data={"chat_id": "-1002735821538"})
+        await self.conn.execute(
+            "INSERT INTO content(code,platform,kind,title,url,ext_id,published_at,created_at,account,description,tags) "
+            "VALUES('tg_test','Telegram','Пост','Old','https://t.me/orsofey/61','tg:orsofey/61',1,1,?,'Old text #old','#old')",
+            (account["id"],))
+        bot = SimpleNamespace(edit_message_text=AsyncMock(), edit_message_caption=AsyncMock())
+        item = await calendar.get_external(self.conn, "tg_test", bot=bot)
+        self.assertTrue(item["can_api"])
+        self.assertEqual(item["text"], "Old text #old")
+        await calendar.update_external(self.conn, "tg_test", {"title": "New title", "text": "New text", "tags": "#new #ai", "publish_at": 200}, bot=bot)
+        call = bot.edit_message_text.await_args
+        self.assertEqual(call.kwargs["chat_id"], "-1002735821538")
+        self.assertEqual(call.kwargs["message_id"], 61)
+        self.assertIn("#new #ai", call.kwargs["text"])
+        self.assertNotIn("#old", call.kwargs["text"])
+        updated = await calendar.get_external(self.conn, "tg_test", bot=bot)
+        self.assertEqual(updated["title"], "New title")
+        self.assertEqual(updated["publish_at"], 200)
+        await calendar.update_external(self.conn, "tg_test", {"title": "Local only", "text": "Local text", "tags": "#local", "publish_at": 300}, bot=None)
+        updated = await calendar.get_external(self.conn, "tg_test", bot=bot)
+        self.assertEqual(updated["title"], "Local only")
+        self.assertEqual(updated["tags"], "#local")
+        self.assertEqual(updated["publish_at"], 300)
+
+    async def test_private_channel_post_is_added_to_calendar(self):
+        account = await social.add_account(self.conn, "tg", name="Private", ext="-1002735821538", data={"chat_id": "-1002735821538"})
+        message = SimpleNamespace(
+            chat=SimpleNamespace(id=-1002735821538, username=None), message_id=61, video=None, photo=None,
+            text="Private post #ai", caption=None, date=dt.datetime.now(dt.timezone.utc))
+        await remember_channel_post(message, self.conn)
+        items = await calendar.list_items(self.conn)
+        item = next(item for item in items if item.get("ext_id") == "tg:c2735821538/61")
+        self.assertEqual(item["targets"][0]["platform"], "tg")
+        self.assertEqual(item["description"], "Private post #ai")
+        self.assertEqual(item["url"], "https://t.me/c/2735821538/61")
+        self.assertEqual(item["account"], account["id"])
+
+
+if __name__ == "__main__":
+    unittest.main()
