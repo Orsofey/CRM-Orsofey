@@ -18,6 +18,19 @@ def post_stage(post: dict) -> str:
     return "work" if not targets else "scheduled"
 
 
+def item_checks(post: dict) -> list[dict]:
+    """Чек-лист для календаря: видео — сценарий/снято/выложено, пост — написан/выложен."""
+    published = post.get("stage") == "published"
+    if post.get("ptype") == "video":
+        return [{"key": "script", "label": "сценарий", "done": bool((post.get("text") or "").strip() or published),
+                "next": "Написать сценарий"},
+                {"key": "shot", "label": "снято", "done": bool(post.get("media_ready") or published), "next": "Снять и загрузить"},
+                {"key": "published", "label": "выложено", "done": published, "next": "Опубликовать"}]
+    return [{"key": "written", "label": "написан", "done": bool((post.get("text") or "").strip() or published),
+             "next": "Написать пост"},
+            {"key": "published", "label": "выложен", "done": published, "next": "Опубликовать"}]
+
+
 async def list_items(db, limit: int = 500) -> list[dict]:
     cur = await db.execute("SELECT * FROM posts ORDER BY publish_at,id DESC LIMIT ?", (max(1, min(limit, 1000)),))
     items = [dict(row) for row in await cur.fetchall()]
@@ -34,8 +47,9 @@ async def list_items(db, limit: int = 500) -> list[dict]:
         post["ptype"] = post.get("ptype") or "video"
         post["targets"] = targets[post["id"]]
         post["stage"] = post_stage(post)
-        post["cover_url"] = publish.file_url({"token": post["cover"], "name": "cover.jpg"}) if post.get("cover") else ""
         post["media_ready"] = bool(publish.post_files(post)) and not post.get("deleted_file")
+        post["checks"] = item_checks(post)
+        post["cover_url"] = publish.file_url({"token": post["cover"], "name": "cover.jpg"}) if post.get("cover") else ""
         post.pop("files", None)
         post.pop("file", None)
         post.pop("token", None)
@@ -53,6 +67,7 @@ async def list_items(db, limit: int = 500) -> list[dict]:
                    text="", publish_at=row.get("published_at") or row.get("created_at") or dbm.now(), stage="published",
                    cover_url=row.get("cover") or "", media_ready=row.get("kind") not in ("Пост", "Текст"), related=[],
                    targets=[{"platform": platform, "status": "done", "code": row["code"], "url": row.get("url") or ""}])
+        row["checks"] = item_checks(row)
         title_key = re.sub(r"[^\wа-яё]+", " ", (row.get("title") or "").lower()).strip()
         group_key = (title_key, int(row["publish_at"] // 86400)) if title_key else None
         duplicate = next((item for item in external if group_key and item.get("_group") == group_key
@@ -79,10 +94,13 @@ async def create_idea(db, data: dict) -> int:
         raise ValueError("Напиши название ролика")
     publish_at = int(data.get("publish_at") or 0) or dbm.now()
     text = str(data.get("text") or "").strip()[:5000]
+    ptype = str(data.get("ptype") or "video")
+    if ptype not in ("video", "text"):
+        raise ValueError("Недопустимый тип публикации")
     cur = await db.execute(
         "INSERT INTO posts(title,text,kind,ptype,files,publish_at,created_at,adult,tags,source,cover) "
-        "VALUES(?,?,'short','text','[]',?,?,'','','','')",
-        (title, text, publish_at, dbm.now()))
+        "VALUES(?,?,'short',?,'[]',?,?,'','','','')",
+        (title, text, ptype, publish_at, dbm.now()))
     await db.commit()
     return cur.lastrowid
 

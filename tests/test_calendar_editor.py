@@ -48,6 +48,33 @@ class CalendarEditorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(manual["status"], "edited")
         self.assertIn("#new", manual["caption"]["text"])
 
+    async def test_checklist_uploaded_but_unpublished_video_is_shot(self):
+        pid = await calendar.create_idea(self.conn, {"title": "Uploaded", "text": "Scenario"})
+        await self.conn.execute("UPDATE posts SET token='videotoken_123456',file_name='video.mp4' WHERE id=?", (pid,))
+        await self.conn.commit()
+        item = next(item for item in await calendar.list_items(self.conn) if item["id"] == pid)
+        self.assertTrue(item["media_ready"])
+        self.assertEqual([check["done"] for check in item["checks"]], [True, True, False])
+
+    async def test_checklist_tracks_script_shoot_and_publication(self):
+        pid = await calendar.create_idea(self.conn, {"title": "Only title"})
+        item = next(item for item in await calendar.list_items(self.conn) if item["id"] == pid)
+        self.assertEqual([check["done"] for check in item["checks"]], [False, False, False])
+        await calendar.update_item(self.conn, pid, {"text": "Full scenario"})
+        await self.conn.execute("UPDATE posts SET token='videotoken_123456',file_name='video.mp4' WHERE id=?", (pid,))
+        await self.conn.execute(
+            "INSERT INTO post_targets(post_id,platform,mode,code,caption,status) VALUES(?,'tt','auto','tt_test','{}','done')", (pid,))
+        await self.conn.commit()
+        item = next(item for item in await calendar.list_items(self.conn) if item["id"] == pid)
+        self.assertEqual([check["done"] for check in item["checks"]], [True, True, True])
+        await self.conn.execute(
+            "INSERT INTO content(code,platform,kind,title,url,ext_id,published_at,created_at,description) "
+            "VALUES('tg_text','Telegram','Пост','Post','https://t.me/c/1/1','tg:c1/1',1,1,'Written')")
+        await self.conn.commit()
+        text_item = next(item for item in await calendar.list_items(self.conn) if item.get("code") == "tg_text")
+        self.assertEqual([check["label"] for check in text_item["checks"]], ["написан", "выложен"])
+        self.assertEqual([check["done"] for check in text_item["checks"]], [True, True])
+
     async def test_delete_open_target_keeps_post_and_last_target_deletes_post(self):
         pid = await self._idea_with_target(status="error", platform="tt")
         other = await self._idea_with_target(status="done", platform="yt")
