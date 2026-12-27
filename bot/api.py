@@ -293,6 +293,13 @@ async def handle(db, ctx: Ctx, method: str, path: str, q: dict, body: dict) -> t
         except social.SyncError as e:
             return 400, {"error": str(e)}
     # ---------------- Публикация
+    if path == "/api/calendar/check" and method == "POST":
+        from . import calendar
+        try:
+            done = await calendar.toggle_check(db, body)
+            return 200, {"ok": True, "done": done}
+        except ValueError as exc:
+            return 400, {"error": str(exc)}
     if path == "/api/calendar/content":
         from . import calendar
         try:

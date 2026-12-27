@@ -820,6 +820,18 @@ def _strip_html(h: str) -> str:
     return _h.unescape(re.sub(r"<[^>]+>", "", h)).strip()
 
 
+def _tg_media_url(block: str) -> str:
+    """Превью именно вложения, а не аватарки канала или эмодзи."""
+    import html as _h
+    for url in re.findall(r'(?:src|poster)="([^"]+)"', block):
+        url = _h.unescape(url)
+        low = url.lower()
+        if any(part in low for part in ("userpic", "avatar", "emoji", "sticker", "data:image", "spacer", "playbutton")):
+            continue
+        return "https:" + url if url.startswith("//") else url
+    return ""
+
+
 def parse_tg_page(html: str) -> tuple[list[dict], int | None]:
     """Посты со страницы t.me/s/<канал>: id, текст, ссылки, просмотры, дата, тип. + подписчики со страницы."""
     posts = []
@@ -836,7 +848,7 @@ def parse_tg_page(html: str) -> tuple[list[dict], int | None]:
         kind = "Видео" if "tgme_widget_message_video" in block or "message_video_player" in block else \
             "Фото" if "tgme_widget_message_photo" in block else "Пост"
         posts.append({"username": u, "id": pid, "text": text, "links": hrefs, "views": _tg_num(vm.group(1)) if vm else 0,
-                      "published_at": _iso_ts(dm.group(1)) if dm else None, "kind": kind})
+                      "published_at": _iso_ts(dm.group(1)) if dm else None, "kind": kind, "cover": _tg_media_url(block)})
     sub = None
     cm = re.search(r'<span class="counter_value">([^<]+)</span>\s*<span class="counter_type">(?:subscribers|members|подписчик)', html)
     if cm:
@@ -956,7 +968,7 @@ async def tg_sync(db, acc: dict, tg_api=None, tg_page=None, proxy: str | None = 
                 items.append({"ext_id": f"tg:{username.lower()}/{p['id']}", "vid": str(p["id"]), "platform": "Telegram",
                               "kind": p["kind"], "title": (p["text"] or p["kind"]).split("\n")[0][:120], "codes": codes_in(text),
                               "text": text, "url": f"https://t.me/{username}/{p['id']}", "views": p["views"], "likes": 0,
-                              "comments": 0, "published_at": p["published_at"]})
+                              "comments": 0, "published_at": p["published_at"], "cover": p.get("cover") or ""})
             before = min(p["id"] for p in new)
             if len(items) >= max_posts or before <= 1:
                 break

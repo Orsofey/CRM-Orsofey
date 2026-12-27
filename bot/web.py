@@ -292,6 +292,30 @@ def build_app(db, bot) -> web.Application:
         uploads.pop(token, None)
         return web.json_response({"token": token, "size": u["size"]})
 
+    @routes.get("/telegram/file/{file_id}")
+    async def telegram_file(request):
+        """Маленькое превью вложения Telegram без раскрытия BOT_TOKEN в URL."""
+        import re
+        file_id = request.match_info["file_id"]
+        if not re.fullmatch(r"[A-Za-z0-9_-]{10,200}", file_id):
+            raise web.HTTPNotFound()
+        from . import social
+        result = await social._tg_api_default("getFile", {"file_id": file_id})
+        path = (result.get("result") or {}).get("file_path") if isinstance(result, dict) else None
+        if not isinstance(result, dict) or not result.get("ok") or not path:
+            raise web.HTTPNotFound()
+        import aiohttp
+        url = f"https://api.telegram.org/file/bot{cfg.token}/{path}"
+        async with aiohttp.ClientSession() as session:
+            async with session.get(url, timeout=aiohttp.ClientTimeout(total=30)) as response:
+                if response.status != 200:
+                    raise web.HTTPNotFound()
+                body = await response.read()
+                if len(body) > 12 * 1024 * 1024:
+                    return web.Response(status=413, text="Preview is too large")
+                return web.Response(body=body, content_type=response.headers.get("Content-Type", "image/jpeg"),
+                                    headers={"Cache-Control": "private, max-age=3600"})
+
     @routes.get("/media/{token}/{name}")
     async def media(request):
         """Видео по секретной ссылке: его забирает Instagram и скачиваешь ты для ручной публикации."""

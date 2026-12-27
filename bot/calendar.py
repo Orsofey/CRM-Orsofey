@@ -22,13 +22,56 @@ def item_checks(post: dict) -> list[dict]:
     """Чек-лист для календаря: видео — сценарий/снято/выложено, пост — написан/выложен."""
     published = post.get("stage") == "published"
     if post.get("ptype") == "video":
-        return [{"key": "script", "label": "сценарий", "done": bool((post.get("text") or "").strip() or published),
-                "next": "Написать сценарий"},
-                {"key": "shot", "label": "снято", "done": bool(post.get("media_ready") or published), "next": "Снять и загрузить"},
-                {"key": "published", "label": "выложено", "done": published, "next": "Опубликовать"}]
-    return [{"key": "written", "label": "написан", "done": bool((post.get("text") or "").strip() or published),
-             "next": "Написать пост"},
-            {"key": "published", "label": "выложен", "done": published, "next": "Опубликовать"}]
+        checks = [{"key": "script", "label": "сценарий", "done": bool((post.get("text") or "").strip() or published),
+                   "next": "Написать сценарий"},
+                  {"key": "shot", "label": "снято", "done": bool(post.get("media_ready") or published), "next": "Снять и загрузить"},
+                  {"key": "published", "label": "выложено", "done": published, "next": "Опубликовать"}]
+    else:
+        checks = [{"key": "written", "label": "написан", "done": bool((post.get("text") or "").strip() or published),
+                   "next": "Написать пост"},
+                  {"key": "published", "label": "выложен", "done": published, "next": "Опубликовать"}]
+    try:
+        overrides = json.loads(post.get("checklist") or "{}")
+    except (TypeError, ValueError):
+        overrides = {}
+    for check in checks:
+        if check["key"] in overrides:
+            check["done"] = bool(overrides[check["key"]])
+    return checks
+
+
+async def toggle_check(db, data: dict) -> bool:
+    """Переключить ручной статус карточки, сохранив его независимо от автоматики."""
+    entry_type = str(data.get("entry_type") or "")
+    key = str(data.get("key") or "")
+    if entry_type == "content":
+        code = str(data.get("code") or "")
+        row = await (await db.execute("SELECT kind,checklist FROM content WHERE code=?", (code,))).fetchone()
+        if not row:
+            raise ValueError("Публикация не найдена")
+        ptype = "video" if row[0] in ("Видео", "Шортс", "Клип") else "text"
+        table, identifier = "content", code
+    elif entry_type == "post":
+        pid = int(data.get("id") or 0)
+        row = await (await db.execute("SELECT ptype,checklist FROM posts WHERE id=?", (pid,))).fetchone()
+        if not row:
+            raise ValueError("Публикация не найдена")
+        ptype, table, identifier = row[0] or "video", "posts", pid
+    else:
+        raise ValueError("Недопустимый тип карточки")
+    allowed = {"script", "shot", "published"} if ptype == "video" else {"written", "published"}
+    if key not in allowed:
+        raise ValueError("Недопустимый статус")
+    try:
+        overrides = json.loads(row[1] or "{}")
+    except (TypeError, ValueError):
+        overrides = {}
+    done = bool(data.get("done"))
+    overrides[key] = done
+    await db.execute(f"UPDATE {table} SET checklist=? WHERE {'code' if table == 'content' else 'id'}=?",
+                     (json.dumps(overrides, ensure_ascii=False), identifier))
+    await db.commit()
+    return done
 
 
 async def list_items(db, limit: int = 500) -> list[dict]:
@@ -56,7 +99,7 @@ async def list_items(db, limit: int = 500) -> list[dict]:
 
     # Ролики, добавленные не через кросспостинг. Метки целей уже представлены карточкой posts.
     cur = await db.execute(
-        "SELECT code,platform,kind,title,url,cover,ext_id,video_ext,published_at,created_at,account,synced,description,tags FROM content "
+        "SELECT code,platform,kind,title,url,cover,ext_id,video_ext,published_at,created_at,account,synced,description,tags,checklist FROM content "
         "WHERE code NOT IN (SELECT code FROM post_targets WHERE code IS NOT NULL) "
         "AND (COALESCE(url,'')!='' OR ext_id IS NOT NULL OR published_at IS NOT NULL) "
         "ORDER BY COALESCE(published_at,created_at,0) DESC LIMIT 1000")

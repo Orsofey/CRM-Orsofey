@@ -48,6 +48,46 @@ class CalendarEditorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(manual["status"], "edited")
         self.assertIn("#new", manual["caption"]["text"])
 
+    async def test_manual_checklist_buttons_override_automatic_status(self):
+        pid = await calendar.create_idea(self.conn, {"title": "Manual"})
+        await calendar.toggle_check(self.conn, {"entry_type": "post", "id": pid, "key": "script", "done": True})
+        item = next(item for item in await calendar.list_items(self.conn) if item["id"] == pid)
+        self.assertTrue(next(check for check in item["checks"] if check["key"] == "script")["done"])
+        await calendar.toggle_check(self.conn, {"entry_type": "post", "id": pid, "key": "shot", "done": True})
+        item = next(item for item in await calendar.list_items(self.conn) if item["id"] == pid)
+        self.assertTrue(next(check for check in item["checks"] if check["key"] == "shot")["done"])
+        await calendar.toggle_check(self.conn, {"entry_type": "post", "id": pid, "key": "script", "done": False})
+        item = next(item for item in await calendar.list_items(self.conn) if item["id"] == pid)
+        self.assertFalse(next(check for check in item["checks"] if check["key"] == "script")["done"])
+        await self.conn.execute(
+            "INSERT INTO content(code,platform,kind,title,url,ext_id,published_at,created_at,description) "
+            "VALUES('tg_text','Telegram','Пост','Post','https://t.me/c/1/1','tg:c1/1',1,1,'Written')")
+        await self.conn.commit()
+        await calendar.toggle_check(self.conn, {"entry_type": "content", "code": "tg_text", "key": "written", "done": False})
+        item = next(item for item in await calendar.list_items(self.conn) if item.get("code") == "tg_text")
+        self.assertFalse(next(check for check in item["checks"] if check["key"] == "written")["done"])
+
+    async def test_telegram_media_preview_and_no_empty_cover(self):
+        html = '''<div data-post="orsofey/61"><img class="userpic" src="https://cdn.example/avatar.jpg">
+        <div class="tgme_widget_message_photo"><img src="https://cdn.example/photo.jpg"></div>
+        <time datetime="2026-01-01T00:00:00+00:00"></time><div class="tgme_widget_message_views">1K</div></div>'''
+        posts, _ = social.parse_tg_page(html)
+        self.assertEqual(posts[0]["cover"], "https://cdn.example/photo.jpg")
+        html = '''<div data-post="orsofey/62"><img class="userpic" src="https://cdn.example/avatar.jpg">
+        <div class="tgme_widget_message_text">Text only</div><time datetime="2026-01-01T00:00:00+00:00"></time></div>'''
+        posts, _ = social.parse_tg_page(html)
+        self.assertEqual(posts[0]["cover"], "")
+
+    async def test_private_channel_photo_gets_preview_url(self):
+        await social.add_account(self.conn, "tg", name="Private", ext="-1002735821538", data={"chat_id": "-1002735821538"})
+        message = SimpleNamespace(
+            chat=SimpleNamespace(id=-1002735821538, username=None), message_id=62, video=None,
+            photo=[SimpleNamespace(file_id="small_file"), SimpleNamespace(file_id="large_file")],
+            text="Photo", caption=None, date=dt.datetime.now(dt.timezone.utc))
+        await remember_channel_post(message, self.conn)
+        item = next(item for item in await calendar.list_items(self.conn) if item.get("ext_id") == "tg:c2735821538/62")
+        self.assertTrue(item["cover_url"].endswith("/telegram/file/large_file"))
+
     async def test_checklist_uploaded_but_unpublished_video_is_shot(self):
         pid = await calendar.create_idea(self.conn, {"title": "Uploaded", "text": "Scenario"})
         await self.conn.execute("UPDATE posts SET token='videotoken_123456',file_name='video.mp4' WHERE id=?", (pid,))

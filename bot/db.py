@@ -73,7 +73,7 @@ USER_COLUMNS = {
 
 # Колонки контента для автоподгрузки из соцсетей
 CONTENT_COLUMNS = {"video_ext": "TEXT", "cover": "TEXT", "ext_id": "TEXT", "likes": "INTEGER DEFAULT 0", "comments": "INTEGER DEFAULT 0", "synced": "TEXT",
-                   "description": "TEXT", "tags": "TEXT"}
+                   "description": "TEXT", "tags": "TEXT", "checklist": "TEXT"}
 
 # ---------- Этапы воронки (по порядку) ----------
 STAGES = [
@@ -205,7 +205,7 @@ async def migrate(db):
     cur = await db.execute("PRAGMA table_info(posts)")
     have_p = {r[1] for r in await cur.fetchall()}
     for col, typ in (("ptype", "TEXT DEFAULT 'video'"), ("files", "TEXT"), ("adult", "TEXT DEFAULT ''"), ("tags", "TEXT DEFAULT ''"),
-                     ("source", "TEXT DEFAULT ''"), ("pn_account", "INTEGER"), ("pn_board", "TEXT"), ("cover", "TEXT")):
+                     ("source", "TEXT DEFAULT ''"), ("pn_account", "INTEGER"), ("pn_board", "TEXT"), ("cover", "TEXT"), ("checklist", "TEXT")):
         if col not in have_p:
             await db.execute(f"ALTER TABLE posts ADD COLUMN {col} {typ}")
     cur = await db.execute("PRAGMA table_info(channel_stats)")
