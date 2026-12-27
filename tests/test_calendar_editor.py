@@ -48,6 +48,29 @@ class CalendarEditorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(manual["status"], "edited")
         self.assertIn("#new", manual["caption"]["text"])
 
+    async def test_delete_open_target_keeps_post_and_last_target_deletes_post(self):
+        pid = await self._idea_with_target(status="error", platform="tt")
+        other = await self._idea_with_target(status="done", platform="yt")
+        self.assertNotEqual(pid, other)
+        target_id = (await (await self.conn.execute("SELECT id FROM post_targets WHERE post_id=?", (pid,))).fetchone())[0]
+        remaining = await publish.delete_target(self.conn, target_id)
+        self.assertEqual(remaining, 0)
+        self.assertIsNone(await publish.get_post(self.conn, pid))
+        with self.assertRaisesRegex(ValueError, "уже опубликована или отправляется"):
+            done_target = (await (await self.conn.execute("SELECT id FROM post_targets WHERE post_id=?", (other,))).fetchone())[0]
+            await publish.delete_target(self.conn, done_target)
+
+    async def test_delete_one_of_two_targets_keeps_other_network(self):
+        pid = await self._idea_with_target(status="error", platform="tt")
+        await self.conn.execute(
+            "INSERT INTO post_targets(post_id,platform,mode,code,caption,status) VALUES(?,'x','auto','x_test','{}','scheduled')", (pid,))
+        await self.conn.commit()
+        tt_id = (await (await self.conn.execute("SELECT id FROM post_targets WHERE post_id=? AND platform='tt'", (pid,))).fetchone())[0]
+        remaining = await publish.delete_target(self.conn, tt_id)
+        self.assertEqual(remaining, 1)
+        post = await publish.get_post(self.conn, pid)
+        self.assertEqual([target["platform"] for target in post["targets"]], ["x"])
+
     async def test_external_telegram_read_and_edit(self):
         account = await social.add_account(self.conn, "tg", name="Channel", ext="-1002735821538", data={"chat_id": "-1002735821538"})
         await self.conn.execute(

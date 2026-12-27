@@ -714,7 +714,10 @@ tg-spoiler{background:#8885;border-radius:4px}
 .cal-item.stage-work{border-left:3px solid #63B3FF}.cal-item.stage-scheduled{border-left:3px solid #FFB86B}.cal-item.stage-published{border-left:3px solid #5CE09B}
 .cal-time{color:var(--muted);font-variant-numeric:tabular-nums}.cal-title{font-weight:600;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
 .cal-cover{width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:6px;background:var(--deep)}.cal-plats{display:flex;gap:2px;align-items:center;min-height:20px}
-.cal-task{color:var(--muted);font-size:11px}.cal-scroll{overflow-x:auto;padding:4px;margin:0 -4px}.cal-toolbar{justify-content:space-between}.cal-month{min-width:160px;text-align:center;text-transform:capitalize}
+.cal-task{color:var(--muted);font-size:11px}.cal-scroll{overflow-x:auto;padding:4px;margin:0 -4px}.cal-toolbar{justify-content:space-between}.cal-month{min-width:160px;text-align:center;text-transform:capitalize;flex:1;display:block}
+.cal-nav{display:flex;align-items:center;justify-content:center;min-width:280px}.cal-item{position:relative}.cal-title{padding-right:18px}
+.cal-delete{position:absolute;top:2px;right:2px;width:24px;height:24px;padding:0;border:0;border-radius:6px;background:var(--surface);color:var(--muted);cursor:pointer;font-size:15px;line-height:1}
+.cal-delete:hover,.cal-delete:focus-visible{color:var(--bad);outline:1px solid var(--bad)}
 .cal-empty-media{aspect-ratio:16/9;border-radius:6px;background:var(--deep);display:grid;place-items:center;color:var(--muted)}
 .cal-empty-media svg{width:22px;height:22px}.brand-img{width:var(--s);height:var(--s);object-fit:contain;position:absolute;z-index:1}.pic:has(.brand-img) b{display:none}
 @media(max-width:860px){.cal-week,.cal-grid{min-width:840px}.cal-toolbar .spacer{display:none}}
@@ -1948,34 +1951,46 @@ async function viewCalendar(v){
   for(let i=0;i<42;i++){
     const day=new Date(start);day.setDate(start.getDate()+i);
     const key=calDayKey(day.getTime()/1000), posts=byDay[key]||[];
-    cells.push(`<div class="cal-day ${day.getMonth()!==first.getMonth()?"other":""} ${key===calDayKey(Date.now()/1000)?"today":""}">
+    cells.push(`<div class="cal-day ${day.getMonth()!==first.getMonth()?"other":""} ${key===calDayKey(Date.now()/1000)?"today":""}" data-cal-day="${key}" role="button" tabindex="0" aria-label="Добавить идею на ${day.getDate()}.${day.getMonth()+1}">
       <div class="cal-date">${day.getDate()}</div><div class="cal-items">${posts.map(p=>{
         const ref=p.entry_type==="content"?"content:"+p.code:"post:"+p.id;
         const task=p.targets.some(t=>t.status==="error")?"Есть ошибка отправки":p.stage==="work"?(p.media_ready?"Загружено, не запланировано":"Снять и загрузить"):p.stage==="scheduled"?(p.media_ready?"Готово к публикации":"Запланировано"):"";
         const image=p.cover_url?`<img class="cal-cover" src="${esc(p.cover_url)}" alt="" loading="lazy">`:p.media_ready?`<span class="cal-empty-media">${ICON.play}</span>`:"";
-        return `<button class="cal-item stage-${p.stage}" data-cal-entry="${esc(ref)}"><span class="cal-time">${new Date(p.publish_at*1000).toLocaleTimeString("ru-RU",{hour:"2-digit",minute:"2-digit"})}</span>
+        return `<div class="cal-item stage-${p.stage}" data-cal-entry="${esc(ref)}" role="button" tabindex="0"><span class="cal-time">${new Date(p.publish_at*1000).toLocaleTimeString("ru-RU",{hour:"2-digit",minute:"2-digit"})}</span>
           ${image}<span class="cal-title">${esc(p.title||String(p.text||"").slice(0,60)||"Без названия")}</span>
-          ${task?`<span class="cal-task">${task}</span>`:""}<span class="cal-plats">${(p.targets||[]).map(t=>pic(t.platform,"sm",0)).join("")}</span></button>`;
+          ${task?`<span class="cal-task">${task}</span>`:""}<span class="cal-plats">${(p.targets||[]).map(t=>pic(t.platform,"sm",0)).join("")}</span>
+          ${p.entry_type==="post"?`<button class="cal-delete" type="button" data-delete-id="${p.id}" title="Удалить ролик из CRM" aria-label="Удалить ролик из CRM">×</button>`:""}</div>`;
       }).join("")}</div></div>`);
   }
   const counts=stage=>stage==="all"?d.items.length:d.items.filter(p=>p.stage===stage).length;
   v.innerHTML=`<div class="row wrap cal-toolbar"><button class="btn" id="calidea">＋ Идея для ролика</button><div class="spacer"></div>
-    <div class="seg"><button id="calprev" aria-label="Предыдущий месяц">‹</button><b class="cal-month">${calMonthTitle(S.calMonth)}</b><button id="calnext" aria-label="Следующий месяц">›</button></div></div>
+    <div class="seg cal-nav"><button id="calprev" aria-label="Предыдущий месяц">‹</button><b class="cal-month">${calMonthTitle(S.calMonth)}</b><button id="calnext" aria-label="Следующий месяц">›</button></div></div>
     <div class="chips mt12">${[["all","Все"],["work","В работе"],["scheduled","Запланировано"],["published","Опубликовано"]].map(([k,n])=>`<button class="chip ${S.calStage===k?"on":""}" data-cal-stage="${k}">${n} · ${counts(k)}</button>`).join("")}</div>
     <div class="cal-scroll"><div class="cal-week"><span>Пн</span><span>Вт</span><span>Ср</span><span>Чт</span><span>Пт</span><span>Сб</span><span>Вс</span></div><div class="cal-grid">${cells.join("")}</div></div>`;
-  $("#calidea").onclick=calendarIdeaForm;
+  $("#calidea").onclick=()=>calendarIdeaForm();
   $("#calprev").onclick=()=>{S.calMonth=new Date(first.getFullYear(),first.getMonth()-1,1).getTime();render()};
   $("#calnext").onclick=()=>{S.calMonth=new Date(first.getFullYear(),first.getMonth()+1,1).getTime();render()};
   v.querySelectorAll("[data-cal-stage]").forEach(b=>b.onclick=()=>{S.calStage=b.dataset.calStage;render()});
-  v.querySelectorAll("[data-cal-entry]").forEach(b=>b.onclick=()=>{
-    const [kind,...rest]=b.dataset.calEntry.split(":");
+  const openEntry=btn=>{
+    const [kind,...rest]=btn.dataset.calEntry.split(":");
     if(kind==="content")openExternalContent(rest.join(":"));
     else{const id=+rest[0],item=d.items.find(p=>p.entry_type==="post"&&p.id===id);
       if(item&&!item.targets.length)openIdeaComposer(id);else openPost(id);}
+  };
+  v.querySelectorAll("[data-cal-entry]").forEach(b=>{
+    b.onclick=e=>{if(!e.target.closest("[data-delete-id]"))openEntry(b)};
+    b.onkeydown=e=>{if(e.key==="Enter"||e.key===" "){e.preventDefault();openEntry(b)}};
+  });
+  v.querySelectorAll("[data-delete-id]").forEach(b=>b.onclick=async e=>{
+    e.stopPropagation();const p=await api("/api/post?id="+b.dataset.deleteId);confirmRemoval(p);
+  });
+  v.querySelectorAll("[data-cal-day]").forEach(cell=>{
+    cell.onclick=e=>{if(!e.target.closest("[data-cal-entry],[data-delete-id]"))calendarIdeaForm(cell.dataset.calDay)};
+    cell.onkeydown=e=>{if((e.key==="Enter"||e.key===" ")&&!e.target.closest("[data-cal-entry]")){e.preventDefault();calendarIdeaForm(cell.dataset.calDay)}};
   });
 }
-function calendarIdeaForm(){
-  const when=new Date(Date.now()+86400000);when.setMinutes(0);
+function calendarIdeaForm(dayKey=""){
+  const when=dayKey?new Date(dayKey+"T12:00:00"):new Date(Date.now()+86400000);when.setMinutes(0);
   openSheet(`<div class="row"><h2>Идея для ролика</h2><button class="iconbtn" data-close>${ICON.close}</button></div>
     <label class="f">Название</label><input class="field" id="caltitle" maxlength="200" placeholder="О чём будет ролик">
     <label class="f">Когда планируешь</label><input class="field" id="calwhen" type="datetime-local" value="${new Date(when-when.getTimezoneOffset()*60000).toISOString().slice(0,16)}">
@@ -2082,6 +2097,22 @@ function confirmRemoval(p){
   };
   dialog.showModal();
 }
+function confirmTargetRemoval(t,p){
+  const dialog=document.createElement("dialog");
+  dialog.id="removePost";
+  dialog.innerHTML=`<h2>Удалить только ${esc(t.name)}?</h2><p class="hint">Из CRM будет удалена только эта цель. Публикация в соцсети и остальные сети ролика останутся без изменений.</p>
+    <div class="row wrap"><button class="btn ghost" autofocus>Отмена</button><button class="btn danger">Удалить цель</button></div><div role="alert"></div>`;
+  document.body.append(dialog);dialog.onclose=()=>dialog.remove();
+  dialog.querySelector(".ghost").onclick=()=>dialog.close();
+  dialog.querySelector(".danger").onclick=async e=>{
+    e.target.disabled=true;
+    try{const r=await api("/api/post/target",{id:t.id,action:"delete_target"});dialog.close();closeSheet();
+      toast(r.remaining?"Цель удалена из CRM":"Публикация удалена из CRM");r.remaining?openPost(p.id):render();
+    }catch(err){dialog.querySelector("[role=alert]").textContent=err.message;e.target.disabled=false}
+  };
+  dialog.showModal();
+}
+
 function postCard(p){
   const t = p.ptype||"video";
   const typeName = t==="video"?(p.kind==="short"?"шортс":"видео"):(S.pubmeta?.ptypes[t]||"").toLowerCase();
@@ -2797,7 +2828,7 @@ async function openPost(id){
       <div class="row wrap mt8"><button class="btn small ghost" id="epCoverPick">Сменить обложку</button><input type="file" id="epCover" accept="image/jpeg,image/png" hidden><span class="muted" id="epCoverStatus" style="font-size:12.5px"></span></div>
       <button class="btn mt8" id="epSave">Сохранить изменения</button></details>
     ${p.targets.map(x=>targetCard(x,p)).join("")}
-    <div class="row mt12">${p.targets.length?`<button class="btn ghost" id="pcheck">Проверить, вышли ли посты</button>`:""}<div class="spacer"></div><button class="btn small danger" id="pdel">Удалить</button></div>
+    <div class="row mt12">${p.targets.length?`<button class="btn ghost" id="pcheck">Проверить, вышли ли посты</button>`:""}<div class="spacer"></div><button class="btn small danger" id="pdel">Удалить ролик из CRM</button></div>
     ${p.targets.length?`<div class="muted" style="font-size:12.5px;margin-top:6px">CRM сама проверяет соцсети каждые 3 часа и отмечает «Опубликовано», когда найдёт пост по метке, кодовому слову или заголовку.</div>`:""}`);
   const sh = $("#sheet");
   if($("#pcontinue"))$("#pcontinue").onclick=()=>openIdeaComposer(id);
@@ -2818,6 +2849,7 @@ async function openPost(id){
   };
   sh.querySelectorAll("[data-edit-post]").forEach(b=>b.onclick=()=>editPublication(p.targets.find(x=>x.id===+b.dataset.editPost),id));
   sh.querySelectorAll("[data-edit-pending]").forEach(b=>b.onclick=()=>editPublication(p.targets.find(x=>x.id===+b.dataset.editPending),id));
+  sh.querySelectorAll("[data-delete-target]").forEach(b=>b.onclick=()=>confirmTargetRemoval(p.targets.find(x=>x.id===+b.dataset.deleteTarget),p));
   sh.querySelectorAll("[data-edit-manual]").forEach(b=>b.onclick=()=>editManual(p.targets.find(x=>x.id===+b.dataset.editManual),id));
   sh.querySelectorAll("[data-copytext]").forEach(b=>b.onclick=()=>copy(b.dataset.copytext));
   sh.querySelectorAll("[data-done]").forEach(b=>b.onclick=async()=>{ const url = prompt("Ссылка на опубликованный пост (можно пропустить):","")||""; await api("/api/post/target",{id:+b.dataset.done, action:"done", url}); openPost(id); });
@@ -2862,7 +2894,7 @@ function targetCard(t, p){
         <button class="btn small ghost" data-done="${t.id}">Я выложил ✓</button>
         ${canAutoNow(t, p)?`<button class="btn small" data-auto="${t.id}">Опубликовать автоматически</button>`:""}</div>`:""}
     ${t.status==="error"?`<div class="row mt8"><button class="btn small" data-retry="${t.id}">Повторить</button></div>`:""}
-    ${["scheduled","ready","error"].includes(t.status)?`<div class="row mt8"><button class="btn small ghost" data-edit-pending="${t.id}">Редактировать до публикации</button></div>`:""}
+    ${["scheduled","ready","error"].includes(t.status)?`<div class="row mt8"><button class="btn small ghost" data-edit-pending="${t.id}">Редактировать до публикации</button><button class="btn small danger" data-delete-target="${t.id}">Удалить эту сеть</button></div>`:""}
     <details class="mt8"><summary class="muted" style="cursor:pointer;font-size:13px">Подпись и метка <span class="code">${esc(t.code)}</span></summary>
       ${c.title?`<div class="capshow"><b>${esc(pvPlain(c.title))}</b></div>`:""}<div class="capshow">${t.platform==="dc"?discordPreview(c.text):pvText(c.text,{html:t.platform==="tg"})}</div>
       ${hint?`<div class="muted mt8" style="font-size:12.5px">✎ ${esc(hint)}</div>`:""}</details>

@@ -864,6 +864,22 @@ def _remove_files(p: dict):
             pass
 
 
+async def delete_target(db, target_id: int) -> int:
+    """Удалить незавершённую цель. Если цель была последней, удалить и карточку ролика."""
+    row = await (await db.execute("SELECT post_id,status FROM post_targets WHERE id=?", (target_id,))).fetchone()
+    if not row:
+        raise ValueError("Публикация не найдена")
+    pid, status = row
+    if status not in ("scheduled", "ready", "error"):
+        raise ValueError("Эта соцсеть уже опубликована или отправляется. Удалять её из CRM нельзя")
+    await db.execute("DELETE FROM post_targets WHERE id=?", (target_id,))
+    remaining = (await (await db.execute("SELECT COUNT(*) FROM post_targets WHERE post_id=?", (pid,))).fetchone())[0]
+    await db.commit()
+    if not remaining:
+        await delete_post(db, pid)
+    return remaining
+
+
 async def delete_post(db, pid: int):
     cur = await db.execute("SELECT * FROM posts WHERE id=?", (pid,))
     r = await cur.fetchone()

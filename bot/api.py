@@ -398,6 +398,12 @@ async def handle(db, ctx: Ctx, method: str, path: str, q: dict, body: dict) -> t
                 await publish.delete_published(db, tid)
             except (ValueError, posting.PostError) as exc:
                 return 400, {"error": str(exc)}
+        elif action == "delete_target":
+            try:
+                remaining = await publish.delete_target(db, tid)
+                return 200, {"ok": True, "remaining": remaining}
+            except ValueError as exc:
+                return 400, {"error": str(exc)}
         elif action == "caption" and isinstance(body.get("caption"), dict):
             try:
                 await publish.update_caption(db, tid, {k: str(v) for k, v in body["caption"].items()
