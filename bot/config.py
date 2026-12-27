@@ -21,9 +21,9 @@ def _f(name: str, default: str) -> float:
 
 def _public_url() -> str:
     value = os.getenv("PUBLIC_URL", "").strip().rstrip("/")
-    # Amvera 24.12.2026: бесплатные домены .amvera.tech заменены на .amvera.dev.
-    if value.endswith(".amvera.tech"):
-        value = value[:-len(".tech")] + ".dev"
+    # Amvera 25.12.2026: домен .amvera.tech снова работает, временный .amvera.dev отключён.
+    if value.endswith(".amvera.dev"):
+        value = value[:-len(".dev")] + ".tech"
         os.environ["PUBLIC_URL"] = value
     return value
 

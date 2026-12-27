@@ -57,10 +57,10 @@ class TikTokReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('"limited": false', raw)
         self.assertIn('"draft": false', raw)
 
-    async def test_amvera_tech_domain_migrates_to_dev(self):
-        with patch.dict(os.environ, {"PUBLIC_URL": "https://orsofeybot-orsofey.mia0.amvera.tech/"}):
-            self.assertEqual(_public_url(), "https://orsofeybot-orsofey.mia0.amvera.dev")
-            self.assertEqual(os.environ["PUBLIC_URL"], "https://orsofeybot-orsofey.mia0.amvera.dev")
+    async def test_amvera_dev_domain_migrates_back_to_tech(self):
+        with patch.dict(os.environ, {"PUBLIC_URL": "https://orsofeybot-orsofey.mia0.amvera.dev/"}):
+            self.assertEqual(_public_url(), "https://orsofeybot-orsofey.mia0.amvera.tech")
+            self.assertEqual(os.environ["PUBLIC_URL"], "https://orsofeybot-orsofey.mia0.amvera.tech")
 
     async def test_media_allows_tiktok_studio_download(self):
         with tempfile.TemporaryDirectory() as tmp:
