@@ -326,7 +326,7 @@ async def youtube_sync(db, fetch, key: str, acc, max_videos: int | None = None) 
             break
     items = []
     for i in range(0, len(ids), 50):
-        vs = await fetch(YT + "videos", dict({"part": "snippet,statistics,contentDetails", "id": ",".join(ids[i:i + 50])},
+        vs = await fetch(YT + "videos", dict({"part": "snippet,statistics,contentDetails,status,liveStreamingDetails", "id": ",".join(ids[i:i + 50])},
                                              **({"key": key} if key else {})))
         _yt_err(vs)
         for v in vs.get("items", []):
@@ -340,7 +340,11 @@ async def youtube_sync(db, fetch, key: str, acc, max_videos: int | None = None) 
                 "text": sn.get("title", "") + " " + sn.get("description", ""),
                 "url": f"https://youtube.com/shorts/{v['id']}" if short else f"https://youtu.be/{v['id']}",
                 "views": int(st.get("viewCount", 0)), "likes": int(st.get("likeCount", 0)),
-                "comments": int(st.get("commentCount", 0)), "published_at": _iso_ts(sn.get("publishedAt")),
+                "comments": int(st.get("commentCount", 0)), "published_at": (
+                    _iso_ts((v.get("status") or {}).get("publishAt"))
+                    or (_iso_ts((v.get("liveStreamingDetails") or {}).get("scheduledStartTime"))
+                        if sn.get("liveBroadcastContent") == "upcoming" else None)
+                    or _iso_ts(sn.get("publishedAt"))),
             })
     assign_codes(items, lambda it: ("yts_" if it["short"] else "yt_") + it["vid"], await keyword_map(db))
     n = await upsert_items(db, items, "youtube", acc["id"])
@@ -1266,7 +1270,7 @@ async def sync_account(db, http, acc: dict, s: dict | None = None, *, recent=Fal
         key = s.get("yt_api_key") or cfg.yt_api_key
         # вход через Google надёжнее ключа: своим токеном (или токеном другого подключённого канала — для публичных данных
         # этого достаточно) читаем статистику, даже если ключа нет или он неверный
-        tok_acc = acc if acc["data"].get("g_refresh") else next(
+        tok_acc = acc if (acc["data"].get("g_refresh") or acc["data"].get("g_access")) else next(
             (a for a in await accounts(db, "yt") if a["data"].get("g_refresh")), None)
         if tok_acc:
             from . import posting

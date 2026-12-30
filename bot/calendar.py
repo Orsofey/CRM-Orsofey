@@ -110,9 +110,12 @@ async def list_items(db, limit: int = 500) -> list[dict]:
                    text="", publish_at=row.get("published_at") or row.get("created_at") or dbm.now(), stage="published",
                    cover_url=row.get("cover") or "", media_ready=row.get("kind") not in ("Пост", "Текст"), related=[],
                    targets=[{"platform": platform, "status": "done", "code": row["code"], "url": row.get("url") or ""}])
+        if platform == "yt" and row["publish_at"] > dbm.now():
+            row["stage"] = "scheduled"
+            row["targets"][0]["status"] = "scheduled"
         row["checks"] = item_checks(row)
         title_key = re.sub(r"[^\wа-яё]+", " ", (row.get("title") or "").lower()).strip()
-        group_key = (title_key, int(row["publish_at"] // 86400)) if title_key else None
+        group_key = (row["stage"], title_key, int(row["publish_at"] // 86400)) if title_key else None
         duplicate = next((item for item in external if group_key and item.get("_group") == group_key
                           and all(t["platform"] != platform for t in item["targets"])), None)
         if duplicate:
@@ -311,6 +314,8 @@ async def update_external(db, code: str, data: dict, bot=None):
                 raise ValueError(f"Telegram: {exc}") from exc
     cover_url = publish.file_url({"token": cover, "name": "cover.jpg"}) if cover else item.get("cover")
     publish_at = int(data.get("publish_at") or 0) or item.get("published_at") or item.get("created_at")
+    if item.get("platform") == "YouTube" and item.get("published_at"):
+        publish_at = item["published_at"]
     await db.execute("UPDATE content SET title=?,description=?,tags=?,cover=?,published_at=? WHERE code=?",
                      (title, text, tags, cover_url, publish_at, code))
     await db.commit()

@@ -1703,7 +1703,7 @@ async function viewVideos(v){
     grid.innerHTML=list.slice(0,shown).map(x=>`<button class="film" data-vcode="${esc(x.code)}">
       <div class="poster">${pic(x.platform)}${x.cover?.startsWith("https://")?`<img alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" src="${esc(x.cover)}">`:""}
       <span>${esc(x.platform)} · ${esc(x.kind||"Пост")}</span></div>
-      <div class="filmtext"><div class="muted">${dateStr(x.published_at,false)} ${x.fresh?"· Новое":""}</div>
+      <div class="filmtext"><div class="muted">${x.scheduled?"Запланировано · "+dateStr(x.published_at):dateStr(x.published_at,false)} ${x.fresh?"· Новое":""}</div>
       <b>${esc(x.title||x.code)}</b>
       <div class="row wrap">${shortNum(x.views)} просм. · ♥ ${shortNum(x.likes)} · ${fmt(x.comments)} комм. ${spark(x.spark)}</div>
       ${S.meta.ws_main?`<div><span class="pill ${x.people?"good":""}">${fmt(x.people)} в бота</span> · ${fmt(x.paid)} оплатили</div>`:""}</div></button>`).join("")||`<div class="empty">${all.length?"Ничего не найдено":"Подключи соцсети в настройках"}</div>`;
@@ -1747,7 +1747,7 @@ async function openVideo(code){
     : (x.synced && x.ext_id && x.code.endsWith((x.ext_id.split(":")[1]||"").split("_").pop()) ? "Ролик не связан с ботом: в описании нет ссылки с меткой и в подписи нет кодового слова." : "В бота с этого ролика пока никто не пришёл."));
   openSheet(`
     <div class="row">${pic(x.platform)}<h2 style="font-size:17px;flex:1">${esc(x.title||x.code)}</h2><button class="iconbtn" data-close>${ICON.close}</button></div>
-    <div class="row mt8"><span class="pill">${esc(x.platform)} · ${esc(x.kind||"")}</span><span class="code">${esc(x.code)}</span>${x.published_at?`<span class="muted" style="font-size:13px">вышел ${dateStr(x.published_at,false)}${x.age_days!=null?` · ${x.age_days} дн. назад`:""}</span>`:""}</div>
+    <div class="row mt8"><span class="pill">${esc(x.platform)} · ${esc(x.kind||"")}</span><span class="code">${esc(x.code)}</span>${x.published_at?`<span class="muted" style="font-size:13px">${x.scheduled?"Запланировано · "+dateStr(x.published_at):"вышел "+dateStr(x.published_at,false)}${x.age_days!=null?` · ${x.age_days} дн. назад`:""}</span>`:""}</div>
     <div class="nums mt12"><div><b>${shortNum(x.views)}</b><span>просмотры</span></div><div><b>${shortNum(x.likes)}</b><span>лайки</span></div><div><b>${shortNum(x.comments)}</b><span>комменты</span></div><div><b>${fmt(x.people)}</b><span>в бота</span></div><div><b>${fmt(x.subscribed||0)}</b><span>подписались на канал</span></div></div>
     ${S.meta.ws_main?`<div class="blk"><div class="lbl">Путь в боте · ${fmt(x.people)}</div>
       <div class="muted">Источник определяется по метке или кодовому слову. Общая ссылка профиля не указывает конкретный ролик.</div>
@@ -2059,6 +2059,7 @@ async function openExternalContent(code){
     ${related.length?`<div class="mt12"><div class="muted">Этот ролик в других сетях</div><div class="chips mt8">${related.map(item=>`<button class="chip" data-related="${esc(item.code)}">${pic(item.key,"sm",0)} ${esc(item.platform)}</button>`).join("")}</div></div>`:""}`);
   $("#sheet").querySelectorAll("[data-related]").forEach(btn=>btn.onclick=()=>openExternalContent(btn.dataset.related));
   let cover="",localDate=new Date(d.publish_at*1000);localDate.setSeconds(0,0);
+  if(d.key==="yt"){$("#ecWhen").readOnly=true;$("#ecWhen").title="Дата синхронизируется с YouTube Studio"}
   $("#ecWhen").value=new Date(localDate-localDate.getTimezoneOffset()*60000).toISOString().slice(0,16);
   if(hasCover){
     $("#ecCoverPick").onclick=()=>$("#ecCover").click();
@@ -2183,8 +2184,8 @@ async function postForm(draft=null){
       <div class="thumbs" id="fthumbs"></div>
       <div class="prog" id="fprog" style="display:none"><i></i></div><div class="muted" id="fstat" style="font-size:13px"></div>
       <div class="seg mt8" id="fkind" style="display:none"><button data-kind="short">Шортс / Reels</button><button data-kind="long">Длинное видео</button></div>
-      <div class="mt8" id="coverbox"><label class="f" for="fcover">Обложка (необязательно)</label><input type="file" id="fcover" accept="image/jpeg,image/png" hidden>
-        <div class="row wrap"><button class="btn ghost small" id="coverpick" type="button">Добавить обложку</button><span class="muted" id="coverstatus" style="font-size:12.5px"></span></div><div id="coverpreview" class="mt8"></div></div>
+      <div class="mt8" id="coverbox"><label class="f" for="fcover">Обложка видео · JPEG или PNG до 2 МБ</label><input type="file" id="fcover" accept="image/jpeg,image/png" hidden>
+        <div class="row wrap"><button class="btn ghost small" id="coverpick" type="button">Добавить обложку</button><button type="button" class="btn ghost small" id="coverRemove" hidden>Убрать</button><span class="muted" id="coverstatus" style="font-size:12.5px"></span></div><div class="hint">YouTube и VK Видео получат картинку отдельно. Для Shorts выбор обложки может быть ограничен.</div><div id="coverpreview" class="mt8"></div></div>
     </div>
     <div class="blk"><div class="lbl" id="ftextlbl">2. Параметры поста</div>
       <div class="seg wrap" id="fparammode"><button data-pmode="global" class="on">Одинаково для всех</button><button data-pmode="custom">По соцсетям</button></div>
@@ -2219,7 +2220,15 @@ async function postForm(draft=null){
     <div class="blk"><div class="lbl" id="fplatlbl">3. Куда</div><div class="hint">По умолчанию доступны только прямые отправки. Серые площадки не получат пост.</div><div class="pgrid" id="fplats"></div>
       <label class="row mt12"><input type="checkbox" id="manualMode"> Разрешить подготовку для ручной публикации</label></div>
     <section class="blk" id="ttTarget" hidden>
-      <div class="lbl">TikTok · Direct Post</div><div id="ttCheck" class="hint" role="status"></div>
+      <div class="lbl">TikTok · Direct Post</div>
+      <div id="ttCover" class="mt12" hidden>
+        <label>Обложка TikTok<select id="ttCoverMode" class="field mt8"><option value="frame">Кадр из ролика</option><option value="image">Картинка из обложки видео</option></select></label>
+        <div id="ttStill" class="hint" hidden>Только в копии для TikTok картинка заменит первые 0,5 с видео. Звук и длительность сохранятся. Подготовка займёт больше времени.</div>
+        <div id="ttFrameBox" class="row wrap mt8">
+          <video id="ttFrame" muted playsinline preload="metadata" style="width:110px;max-height:180px;border-radius:12px;object-fit:contain"></video>
+          <label style="flex:1">Кадр · <output id="ttTime"></output> с<input id="ttCoverMs" style="width:100%" type="range" min="0" max="0" step="1" value="0"></label>
+        </div>
+      </div><div id="ttCheck" class="hint" role="status"></div>
       <div id="ttFields" hidden>
         <label>Кто увидит публикацию<select class="field mt8" id="ttPrivacy"></select></label>
         <div class="row wrap mt12"><label><input type="checkbox" id="tt_comment"> Комментарии</label>
@@ -2262,13 +2271,33 @@ async function postForm(draft=null){
   updateBoards();
   pinProfile.onchange=()=>{updateBoards();renderPreview();upd()};
   pinBoard.onchange=()=>upd();
-  const uploading = () => F.files.some(f=>!f.token && !f.error);
+  const uploading = () => (!!F.coverUrl&&!F.cover)||F.files.some(f=>!f.token && !f.error);
   const plats = () => [...F.platforms].filter(p => mode(p)).sort((a,b)=>d.order.indexOf(a)-d.order.indexOf(b));
   const ttPanel=$("#ttTarget"), privacy=$("#ttPrivacy"), ttCheck=$("#ttCheck");
   let creators=[],checking=false,ttError="";
   const ttSelected=()=>plats().includes("tt")&&direct("tt");
+  const frame=$("#ttFrame"), slider=$("#ttCoverMs"), coverMode=$("#ttCoverMode");
+  function seekCover(){
+    $("#ttTime").textContent=(slider.valueAsNumber/1000).toFixed(2);
+    if(frame.readyState)frame.currentTime=slider.valueAsNumber/1000;
+  }
+  frame.onloadedmetadata=seekCover;
+  slider.oninput=seekCover;
+  function showCover(){
+    const src=F.files[0]?.url, image=coverMode.value==="image";
+    $("#coverbox").hidden=F.ptype!=="video";
+    $("#ttCover").hidden=F.ptype!=="video"||!src;
+    $("#ttStill").hidden=!image;
+    $("#ttFrameBox").hidden=image;
+    $("#ttFrameBox").style.display=image?"none":"";
+    if(!ttSelected()||$("#ttCover").hidden||image)return;
+    if(frame.getAttribute("src")!==src)frame.src=src;
+    if(F.meta.duration)slider.max=Math.max(0,Math.ceil(F.meta.duration*1000)-1);
+    seekCover();
+  }
   function ttChoice(){
     const c={accounts:creators.map(a=>a.id),privacy:privacy.value};
+    if(F.ptype==="video"){c.cover_ms=slider.valueAsNumber;c.cover_image=coverMode.value==="image"}
     for(const k of ["comment","duet","stitch","brand","partner"]){
       const el=$("#tt_"+k);
       c[k]=el.checked&&!el.disabled&&(!["brand","partner"].includes(k)||$("#ttAd").checked);
@@ -2280,6 +2309,7 @@ async function postForm(draft=null){
     if(ttError)return "Проверь доступ TikTok";
     if(!creators.length)return "Проверяю TikTok…";
     const c=ttChoice();
+    if(c.cover_image&&!F.cover)return "Добавь картинку обложки TikTok";
     if(!c.privacy)return "Выбери аудиторию TikTok";
     if($("#ttAd").checked&&!c.brand&&!c.partner)return "Выбери тип продвижения";
     if(c.partner&&!["PUBLIC_TO_EVERYONE","MUTUAL_FOLLOW_FRIENDS"].includes(c.privacy))return "Для партнёрства выбери всех или друзей";
@@ -2313,6 +2343,7 @@ async function postForm(draft=null){
   ttPanel.onchange=()=>{$("#ttBrands").hidden=!$("#ttAd").checked;$("#ttPolicy").hidden=!ttChoice().partner;upd()};
   $("#manualMode").onchange=()=>{F.platforms=new Set([...F.platforms].filter(direct));renderPlats();refreshCaps();renderPreview();upd()};
   const upd = () => {
+    showCover();
     const b = $("#fgo"), commonText=$("#ftitle").value.trim() || $("#ftext").value.trim();
     const hasText=commonText||(F.custom&&Object.values(F.captions||{}).some(c=>(c.title||c.text||"").trim()));
     const needMedia = F.ptype !== "text" && !F.files.some(f=>f.token);
@@ -2340,15 +2371,25 @@ async function postForm(draft=null){
     sh.querySelectorAll("[data-pt]").forEach(b=>b.onclick=()=>{ const k=b.dataset.pt; F.platforms.has(k)?F.platforms.delete(k):F.platforms.add(k); renderPlats(); refreshCaps(); renderPreview(); upd(); });
   };
   const drawCover = () => {
+    $("#coverRemove").hidden=!F.coverUrl;
     $("#coverpreview").innerHTML = F.coverUrl ? `<img src="${F.coverUrl}" alt="Обложка" style="width:180px;max-width:100%;border-radius:12px;display:block">` : "";
     $("#coverstatus").textContent = F.cover ? "Обложка загружена" : F.coverUrl ? "Загружаю обложку…" : "";
   };
   const setCover = async file => {
     if(!file)return;
     if(F.coverUrl.startsWith("blob:"))URL.revokeObjectURL(F.coverUrl);
-    F.cover=""; F.coverUrl=URL.createObjectURL(file); drawCover();
-    try{F.cover=await uploadImage(file,text=>$("#coverstatus").textContent=text);drawCover();save()}
-    catch(e){F.cover="";$("#coverstatus").textContent=e.message;}
+    const url=URL.createObjectURL(file);
+    F.cover=""; F.coverUrl=url; drawCover();upd();
+    try{
+      const token=await uploadImage(file,text=>{if(F.coverUrl===url)$("#coverstatus").textContent=text});
+      if(F.coverUrl!==url)return;
+      F.cover=token;drawCover();save();
+    }catch(e){if(F.coverUrl===url){$("#coverRemove").click();$("#coverstatus").textContent=e.message}}
+    finally{upd()}
+  };
+  $("#coverRemove").onclick=()=>{
+    if(F.coverUrl.startsWith("blob:"))URL.revokeObjectURL(F.coverUrl);
+    F.cover=F.coverUrl=$("#fcover").value="";coverMode.value="frame";drawCover();upd();save();
   };
   $("#coverpick").onclick=()=>$("#fcover").click();
   $("#fcover").onchange=()=>setCover($("#fcover").files[0]);
@@ -2449,6 +2490,7 @@ async function postForm(draft=null){
       if(restored)item.key=restored[F.files.length].key;
       else cacheFile(item);
       $("#e6Confirm").checked=false;
+      if(!restored&&item.isVideo){slider.value=0;F.meta={}}
       F.files.push(item);
       if(F.ptype==="document")continue;
       if (item.isVideo){ const vid = document.createElement("video"); vid.preload="metadata"; vid.src=item.url;
@@ -2565,7 +2607,7 @@ async function postForm(draft=null){
   let starting=true, sent=false, saving=0, lost=false, last=draft;
   const save=()=>{
     if(starting||sent||!field.isConnected||!sh.classList.contains("open"))return;
-    const values=Object.fromEntries(["ftitle","ftext","fkw","ftags","fsource","flink","fat","pinProfile","pinBoard","xWarning"].map(id=>[id,$("#"+id).value]));
+    const values=Object.fromEntries(["ftitle","ftext","fkw","ftags","fsource","flink","fat","pinProfile","pinBoard","xWarning","ttCoverMode","ttCoverMs"].map(id=>[id,$("#"+id).value]));
     const files=F.files.map(f=>({key:f.key,name:f.name}));
     const entry={manualMode:$("#manualMode").checked,id:draftId,time:Date.now(),values,files,ptype:F.ptype,kind:F.kind,adult:F.adult,custom:F.custom,cover:F.cover,when:S.when,platforms:[...F.platforms],prevTab:F.prevTab,editTab:F.editTab,
       captions:Object.fromEntries(Object.entries(F.captions||{}).filter(([,c])=>c._edited))};
@@ -2621,6 +2663,7 @@ async function postForm(draft=null){
     if(draft.when==="later")sh.querySelector('[data-when="later"]').click();
     for(const [id,value] of Object.entries(draft.values)){
       if(id==="pinBoard")updateBoards();
+      if(id==="ttCoverMs")slider.max=Number(value)||0;
       $("#"+id).value=value;
     }
     drawCapEditors();renderPreview();refreshCaps();upd();

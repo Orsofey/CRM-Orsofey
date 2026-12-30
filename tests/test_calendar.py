@@ -45,16 +45,32 @@ class CalendarTests(unittest.IsolatedAsyncioTestCase):
         await self.conn.execute("INSERT INTO post_targets(post_id,platform,status) VALUES(?, 'tt', 'error')", (pid,))
         self.assertEqual(len(await publish.list_posts(self.conn, open_only=True)), 1)
 
+    async def test_vk_thumbnail(self):
+        acc = {"ext": "-42", "data": {}}
+        with patch.object(posting, "vk_token", return_value="tok"), patch.object(
+            publish, "media_path", return_value=self.image
+        ), patch.object(posting, "_vk_upload", return_value={"hash":"abc", "server":1}) as upload, patch.object(
+            posting, "_vk", side_effect=[{"upload_url": "upload"}, {"photo_id": 7}]
+        ) as vk:
+            self.assertTrue(await posting.vk_video_cover(self.conn, acc, {"cover":"img"}, {"video":"-42_55"}, {}))
+            self.assertEqual(upload.await_args.args[:2], ("upload", "file"))
+            self.assertEqual(vk.await_args.args[0], "video.saveUploadedThumb")
+            self.assertEqual(vk.await_args.kwargs["video_id"], 55)
+            self.assertEqual(vk.await_args.kwargs["set_thumb"], 1)
+
     async def test_youtube_thumbnail_and_edit(self):
         acc = {"id": 1, "data": {"g_access": "tok"}}
+        thumb = net.Resp(200, body='{"items":[{"default":{"url":"thumb"}}]}')
         snippet = {"title": "Old", "description": "Old text", "categoryId": "27", "tags": ["keep"]}
         with patch.object(posting, "google_token", return_value="tok"), \
              patch.object(publish, "media_path", return_value=self.image), \
-             patch.object(net, "request", side_effect=[net.Resp(200), net.Resp(200, body=json.dumps({"items": [{"snippet": snippet}]})),
-                                                        net.Resp(200), net.Resp(200)]) as request:
+             patch.object(net, "request", side_effect=[thumb, net.Resp(200, body=json.dumps({"items": [{"snippet": snippet}]})),
+                                                        net.Resp(200), thumb]) as request:
             self.assertTrue(await posting.yt_thumbnail(self.conn, acc, "vid1", "covertoken_123456", {}))
             await posting.yt_edit(self.conn, acc, {"video": "vid1"}, {}, "Description", title="Title", cover="covertoken_123456")
         urls = [call.args[1] for call in request.await_args_list]
+        self.assertEqual(request.await_args_list[0].kwargs["params"]["uploadType"], "media")
+        self.assertTrue(request.await_args_list[0].kwargs["body"])
         self.assertEqual(urls[0], "https://www.googleapis.com/upload/youtube/v3/thumbnails/set")
         self.assertEqual(urls[1], "https://www.googleapis.com/youtube/v3/videos")
         self.assertEqual(urls[2], "https://www.googleapis.com/youtube/v3/videos")

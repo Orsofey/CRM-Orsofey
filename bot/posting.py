@@ -11,6 +11,7 @@
 вернуть {"url", "ext", "note"} — готово; {"wait": True} — соцсеть ещё обрабатывает файл (проверим через 30 с).
 В st хранится, что уже сделано, — повторной загрузки при следующем шаге не будет.
 """
+import asyncio, tempfile, subprocess
 import base64, hashlib, html as _html, json, logging, os, re, secrets
 from urllib.parse import urlencode
 from . import db as dbm, net
@@ -236,10 +237,13 @@ async def yt_thumbnail(db, acc: dict, video_id: str, cover_token: str, s: dict, 
     mime = _mime({"name": path}, "image")
     if mime not in ("image/jpeg", "image/png"):
         return False
+    with open(path, "rb") as image:
+        payload = image.read()
     r = await net.request("POST", "https://www.googleapis.com/upload/youtube/v3/thumbnails/set",
-                          params={"videoId": video_id}, headers={"Authorization": "Bearer " + tok}, proxy=proxy,
-                          files=[("media", os.path.basename(path), path, mime)], timeout=300)
-    return r.ok
+                          params={"videoId": video_id, "uploadType": "media"},
+                          headers={"Authorization": "Bearer " + tok, "Content-Type": mime},
+                          body=payload, proxy=proxy, timeout=300)
+    return bool(r.ok and (r.json() or {}).get("items"))
 
 
 async def _yt_done(st: dict, r: net.Resp, db=None, acc=None, t=None, s=None, proxy=None) -> dict:
@@ -253,9 +257,14 @@ async def _yt_done(st: dict, r: net.Resp, db=None, acc=None, t=None, s=None, pro
     if limited:
         note = ("YouTube ограничил доступ к ролику. Проверь статус аудита API. Открой ролик в Творческой студии и сделай "
                 "«Открытый доступ» или подай проект на аудит")
-    if t and t.get("cover") and not await yt_thumbnail(db, acc, vid, t["cover"], s, proxy):
-        note = (note + " Обложку установить не удалось — ролик опубликован без неё").strip()
     st["video"] = vid
+    if t and t.get("cover"):
+        try:
+            applied = await yt_thumbnail(db, acc, vid, t["cover"], s, proxy)
+        except Exception:
+            applied = False
+        if not applied:
+            note = (note + " YouTube принял видео, но не подтвердил обложку. Проверь её в Студии.").strip()
     return {"url": f"https://youtu.be/{vid}", "ext": f"yt:{vid}", "note": note, "limited": limited}
 
 
@@ -380,6 +389,62 @@ def with_title(title, text):
     return (title + "\n\n" + text).strip()
 
 
+def tt_cover_ms(choice, duration, cover):
+    if choice.get("cover_image"):
+        if not cover:
+            raise ValueError("Добавь картинку для обложки TikTok")
+        return 0
+    ms = choice.get("cover_ms", 0)
+    if type(ms) is not int or ms < 0 or (duration and ms >= float(duration) * 1000):
+        raise ValueError("Выбери кадр в пределах видео TikTok")
+    return ms
+
+
+def _tt_render(src, image, dest):
+    probe = subprocess.check_output(["ffprobe", "-v", "error", "-select_streams", "v:0",
+        "-show_entries", "stream=width,height:stream_side_data=rotation", "-of", "json", src], timeout=30)
+    stream = json.loads(probe)["streams"][0]
+    w, h = stream["width"], stream["height"]
+    if any(abs(x.get("rotation", 0)) == 90 for x in stream.get("side_data_list", [])):
+        w, h = h, w
+    filt = (f"[1:v]scale={w}:{h}:force_original_aspect_ratio=decrease,"
+            f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:black,setsar=1[c];"
+            "[0:v][c]overlay=enable='lt(t,0.5)'[v]")
+    subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-i", src, "-i", image, "-filter_complex", filt,
+        "-map", "[v]", "-map", "0:a:0?", "-c:v", "libx264", "-threads", "2", "-preset", "veryfast",
+        "-crf", "18", "-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart", dest],
+        check=True, timeout=3600)
+
+
+async def _tt_upload(f, h, options, title, text, st, proxy):
+    privacy = options["privacy_level"]
+    size = _size(f)
+    if size <= TT_ONE:
+        chunk, count = size, 1
+    else:
+        chunk, count = TT_CHUNK, size // TT_CHUNK          # последний кусок забирает остаток
+    src = {"source": "FILE_UPLOAD", "video_size": size, "chunk_size": chunk, "total_chunk_count": count}
+    mode = "direct"
+    r = await net.request("POST", TT_API + "post/publish/video/init/", headers=h, proxy=proxy,
+                          json={"post_info": {**options, "title": with_title(title, text)}, "source_info": src})
+    code, msg = _tt_code(r)
+    if code != "ok":
+        raise PostError(_tt_human(code, msg))
+    d = (r.json() or {}).get("data") or {}
+    up = d.get("upload_url")
+    if not up or not d.get("publish_id"):
+        raise PostError("TikTok не дал адрес для загрузки — попробую позже")
+    for i in range(count):
+        a = i * chunk
+        b = size - 1 if i == count - 1 else a + chunk - 1
+        rr = await net.request("PUT", up, body=_chunk(f["path"], a, b - a + 1), proxy=proxy, timeout=900,
+                               headers={"Content-Type": _mime(f, "video"), "Content-Range": f"bytes {a}-{b}/{size}"})
+        if rr.status >= 300:
+            raise PostError(f"TikTok не принял файл ({rr.status}) — нажми «Повторить»")
+    st.update(publish_id=d.get("publish_id"), mode=mode, started=dbm.now(), privacy=privacy)
+    return {"wait": True}
+
+
 async def tt_publish(db, acc: dict, t: dict, st: dict, s: dict, proxy=None) -> dict:
     from . import publish
     cap = t["cap"]
@@ -413,37 +478,19 @@ async def tt_publish(db, acc: dict, t: dict, st: dict, s: dict, proxy=None) -> d
                 raise PostError("TikTok не подтвердил приём фото")
             return {"wait": True}
         f = t["flist"][0]
-        size = _size(f)
-        if size <= TT_ONE:
-            chunk, count = size, 1
-        else:
-            chunk, count = TT_CHUNK, size // TT_CHUNK          # последний кусок забирает остаток
-        src = {"source": "FILE_UPLOAD", "video_size": size, "chunk_size": chunk, "total_chunk_count": count}
-        mode = "direct"
-        r = await net.request("POST", TT_API + "post/publish/video/init/", headers=h, proxy=proxy,
-                              json={"post_info": {**options, "title": with_title(title, text)}, "source_info": src})
-        code, msg = _tt_code(r)
-        if code == "unaudited_client_can_only_post_to_private_accounts":
-            mode = "inbox"
-            # Тот же Content Posting API, но без Direct Post: видео придёт во «Входящие» TikTok.
-            r = await net.request("POST", TT_API + "post/publish/video/init/", headers=h, proxy=proxy,
-                                  json={"post_mode": "MEDIA_UPLOAD", "source_info": src})
-            code, msg = _tt_code(r)
-        if code != "ok":
-            raise PostError(_tt_human(code, msg))
-        d = (r.json() or {}).get("data") or {}
-        up = d.get("upload_url")
-        if not up or not d.get("publish_id"):
-            raise PostError("TikTok не дал адрес для загрузки — попробую позже")
-        for i in range(count):
-            a = i * chunk
-            b = size - 1 if i == count - 1 else a + chunk - 1
-            rr = await net.request("PUT", up, body=_chunk(f["path"], a, b - a + 1), proxy=proxy, timeout=900,
-                                   headers={"Content-Type": _mime(f, "video"), "Content-Range": f"bytes {a}-{b}/{size}"})
-            if rr.status >= 300:
-                raise PostError(f"TikTok не принял файл ({rr.status}) — нажми «Повторить»")
-        st.update(publish_id=d.get("publish_id"), mode=mode, started=dbm.now(), privacy=privacy)
-        return {"wait": True}
+        try:
+            options["video_cover_timestamp_ms"] = tt_cover_ms(choice, t.get("duration"), t.get("cover"))
+        except ValueError as exc:
+            raise PostError(str(exc)) from exc
+        if choice.get("cover_image"):
+            with tempfile.TemporaryDirectory() as tmp:
+                dest = os.path.join(tmp, "tiktok.mp4")
+                try:
+                    await asyncio.to_thread(_tt_render, f["path"], publish.cover_path(t["cover"]), dest)
+                except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                    raise PostError("Не удалось подготовить копию TikTok с обложкой. Выбери кадр видео.") from exc
+                return await _tt_upload({"path": dest, "name": "tiktok.mp4"}, h, options, title, text, st, proxy)
+        return await _tt_upload(f, h, options, title, text, st, proxy)
     tok = await tt_token(db, acc, s, proxy)
     h = {"Authorization": "Bearer " + tok}
     r = await net.request("POST", TT_API + "post/publish/status/fetch/", headers=h, json={"publish_id": st["publish_id"]}, proxy=proxy)
@@ -608,21 +655,22 @@ async def vk_video_cover(db, acc: dict, t: dict, st: dict, s: dict, proxy=None) 
     from . import publish
     path = publish.media_path(t.get("cover") or "")
     if not path or not st.get("video"):
-        return False
+        raise PostError("VK: не найден файл обложки или видео")
     tok = await vk_token(db, acc, s, proxy)
     owner = int(acc.get("ext") or acc["data"].get("vk_user") or 0)
     owner_id, video_id = st["video"].split("_")
     if int(owner_id) != owner:
         raise PostError("VK: видео принадлежит другому аккаунту")
-    gid = -owner if owner < 0 else None
-    gp = {"group_id": gid} if gid else {}
-    srv = await _vk("photos.getWallUploadServer", tok, proxy, **gp)
-    up = await _vk_upload(srv["upload_url"], "photo", {"name": os.path.basename(path), "path": path}, "image", proxy)
-    ph = await _vk("photos.saveWallPhoto", tok, proxy, photo=up["photo"], server=up["server"], hash=up["hash"], **gp)
-    item = ph[0] if isinstance(ph, list) and ph else ph
-    if not isinstance(item, dict) or not item.get("id"):
+    srv = await _vk("video.getThumbUploadUrl", tok, proxy, owner_id=owner)
+    up = await _vk_upload(srv["upload_url"], "file", {"path": path}, "image", proxy)
+    fields = ("sha", "secret", "meta", "hash", "server", "user_id", "group_id", "request_id", "album_id")
+    thumb = {k: up[k] for k in fields if k in up}
+    if not thumb.get("hash"):
         raise PostError("VK не подтвердил загрузку обложки")
-    await _vk("video.setThumb", tok, proxy, owner_id=owner_id, video_id=video_id, photo_id=item["id"])
+    result = await _vk("video.saveUploadedThumb", tok, proxy, owner_id=owner, video_id=int(video_id),
+                       set_thumb=1, thumb_json=json.dumps(thumb, separators=(",", ":")))
+    if not isinstance(result, dict) or not result.get("photo_id"):
+        raise PostError("VK не подтвердил установку обложки")
     return True
 
 
@@ -697,12 +745,13 @@ async def vk_publish(db, acc: dict, t: dict, st: dict, s: dict, proxy=None) -> d
             if not vid or int(v.get("owner_id") or owner) != owner:
                 raise PostError("VK не подтвердил загрузку видео на выбранную страницу")
             st["video"] = f"{owner}_{vid}"
-            if t.get("cover"):
-                try:
-                    await vk_video_cover(db, acc, t, st, s, proxy)
-                except PostError as exc:
-                    log.warning("VK cover was not applied: %s", exc)
-            # Save the attachment before posting to the wall on the next worker tick.
+            return {"wait": True}
+        if t.get("cover") and not st.get("cover_checked"):
+            try:
+                await vk_video_cover(db, acc, t, st, s, proxy)
+            except Exception:
+                st["cover_warning"] = "VK Видео не подтвердил обложку. Повтори установку в редакторе."
+            st["cover_checked"] = True
             return {"wait": True}
     attach = ["video" + st["video"]] if t["ptype"] == "video" else []
     if t["ptype"] in ("image", "gif", "document"):
@@ -728,7 +777,7 @@ async def vk_publish(db, acc: dict, t: dict, st: dict, s: dict, proxy=None) -> d
     pid = (r or {}).get("post_id")
     if not pid:
         raise PostError("VK не вернул пост")
-    return {"url": f"https://vk.com/wall{owner}_{pid}", "ext": f"vk:{owner}_{pid}"}
+    return {"url": f"https://vk.com/wall{owner}_{pid}", "ext": f"vk:{owner}_{pid}", "note": st.get("cover_warning", "")}
 
 
 # ------------------------------------------------- VK: сторис (photos.saveStoryPhoto + stories.publish)

@@ -402,6 +402,8 @@ async def create_post(db, data: dict) -> int:
             raise ValueError("Прямая отправка недоступна: " + ", ".join(PLATFORMS.get(p, {}).get("name", p) for p in blocked))
     choice = data.get("tt_options") or {}
     if "tt" in plats and auto.get("tt"):
+        if ptype == "video":
+            posting.tt_cover_ms(choice, dur, cover)
         ids = [a["id"] for a in await social.publish_accounts(db, "tt") if posting.can_publish(a)]
         if not choice.get("privacy") or sorted(choice.get("accounts") or []) != sorted(ids):
             raise ValueError("TikTok: обнови редактор и выбери аудиторию для текущих профилей")

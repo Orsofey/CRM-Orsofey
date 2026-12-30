@@ -10,6 +10,25 @@ class MediaTests(unittest.IsolatedAsyncioTestCase):
         self.conn = await db.connect(":memory:")
         self.addAsyncCleanup(self.conn.close)
 
+    async def test_youtube_schedule(self):
+        from bot import calendar
+        status = {"publishAt": "2099-01-02T05:30:00Z", "privacyStatus": "private"}
+        async def fetch(url, params):
+            if url.endswith("channels"):
+                return {"items": [{"contentDetails": {"relatedPlaylists": {"uploads": "list"}}}]}
+            if url.endswith("playlistItems"):
+                return {"items": [{"contentDetails": {"videoId": "abc"}}]}
+            self.assertIn("status", params["part"])
+            return {"items": [{"id": "abc", "snippet": {"title": "A", "publishedAt": "2025-01-01T00:00:00Z"}, "status": status}]}
+        for day in ("02", "05", None):
+            status["publishAt"] = f"2099-01-{day}T05:30:00Z" if day else None
+            await social.youtube_sync(self.conn, fetch, "key", "@sample")
+            item, = await calendar.list_items(self.conn)
+            self.assertEqual(item["stage"], "scheduled" if day else "published")
+            self.assertEqual(item["publish_at"], social._iso_ts(status["publishAt"] or "2025-01-01T00:00:00Z"))
+            video, = await analytics.video_list(self.conn)
+            self.assertEqual(video["scheduled"], bool(day))
+
     async def test_archive_and_funnel(self):
         async def fetch(url, params):
             if url.endswith("channels"):
@@ -227,19 +246,20 @@ class MediaTests(unittest.IsolatedAsyncioTestCase):
         creator = net.Resp(200,body=json.dumps({"data":info}))
         reject = net.Resp(403,body='{"error":{"code":"unaudited_client_can_only_post_to_private_accounts"}}')
         cap["tt_options"]["privacy"] = "SELF_ONLY"
-        with patch.object(net,"request",side_effect=[creator,reject,reject]) as private_request:
+        with patch.object(net,"request",side_effect=[creator,reject]) as private_request:
             with self.assertRaisesRegex(posting.PostError,"закрытый аккаунт.*Только я"):
                 await posting.tt_publish(self.conn,acc,target,{}, {})
-            self.assertEqual(private_request.await_count,3)
+            self.assertEqual(private_request.await_count,2)
             self.assertEqual(private_request.await_args_list[1].kwargs["json"]["post_info"]["privacy_level"],"SELF_ONLY")
-        cap["tt_options"]["privacy"] = "PUBLIC_TO_EVERYONE"
-        with patch.object(net,"request",side_effect=[creator,reject,reject]) as request:
+        cap["tt_options"].update(privacy="PUBLIC_TO_EVERYONE", cover_ms=300)
+        with patch.object(net,"request",side_effect=[creator,reject]) as request:
             with self.assertRaisesRegex(posting.PostError,"аудит"):
                 await posting.tt_publish(self.conn,acc,target,{}, {})
-            self.assertEqual(request.await_count,3)
+            self.assertEqual(request.await_count,2)
             self.assertTrue(request.await_args.args[1].endswith("/video/init/"))
             opts = request.await_args_list[1].kwargs["json"]["post_info"]
             self.assertEqual(opts["title"],"Заголовок\n\nОписание #тест")
+            self.assertEqual(opts["video_cover_timestamp_ms"],300)
             self.assertTrue(opts["disable_comment"])
         state = {}
         init = net.Resp(200,body='{"data":{"upload_url":"upload","publish_id":"post"}}')

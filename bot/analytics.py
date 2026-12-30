@@ -129,7 +129,7 @@ async def analytics(db, days: int = 30, platform: str | None = None, all_time: b
     if first:
         history_days = max(0, (now - first) // 86400)
     # ---- публикации периода
-    fresh_all = [v for v in vids_all if v["published_at"] >= start]
+    fresh_all = [v for v in vids_all if start <= v["published_at"] <= now]
     mature_all = [v for v in vids_all if v["published_at"] < now - 2 * 86400 and v["published_at"] >= now - max(days, 30) * 86400]
     _sel = {id(v) for v in vids}
     fresh = [v for v in fresh_all if id(v) in _sel]
@@ -396,11 +396,12 @@ async def video_detail(db, code: str) -> dict | None:
     typ = _med([x[0] async for x in rows])
     v["typical"] = typ
     v["x_typical"] = round((v["views"] or 0) / typ, 1) if typ else None
-    v["fresh"] = bool((v.get("published_at") or 0) >= dbm.now() - 2 * 86400)
+    v["scheduled"] = (v.get("published_at") or 0) > dbm.now()
+    v["fresh"] = not v["scheduled"] and (v.get("published_at") or 0) >= dbm.now() - 2 * 86400
     v["er"] = round(((v["likes"] or 0) + (v["comments"] or 0)) * 100 / v["views"], 1) if v.get("views") else 0
     v["per_person"] = int(v["views"] / v["people"]) if v["people"] and v.get("views") else None
     pub = v.get("published_at") or v.get("created_at")
-    v["age_days"] = round((dbm.now() - pub) / 86400, 1) if pub else None
+    v["age_days"] = round((dbm.now() - pub) / 86400, 1) if pub and pub <= dbm.now() else None
     # просмотры через сутки после выхода (если есть снимок рядом)
     if pub and v["history"]:
         near = [h for h in v["history"] if abs(h["at"] - (pub + 86400)) <= 8 * H]
@@ -425,7 +426,8 @@ async def video_list(db, platform: str | None = None) -> list:
         v["gained_7d"] = v["views"] - base if base is not None else (v["views"] if v["published_at"] >= cutoff else None)
         m = typical.get(v["platform"], 0)
         v["x_typical"] = round(v["views"] / m, 1) if m and v["published_at"] < dbm.now() - 2 * 86400 else None
-        v["fresh"] = v["published_at"] >= dbm.now() - 2 * 86400
+        v["scheduled"] = v["published_at"] > dbm.now()
+        v["fresh"] = not v["scheduled"] and v["published_at"] >= dbm.now() - 2 * 86400
         v["er"] = round((v["likes"] + v["comments"]) * 100 / v["views"], 1) if v["views"] else 0
     return sorted(vids, key=lambda v: v["published_at"] or 0, reverse=True)
 
