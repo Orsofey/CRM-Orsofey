@@ -2163,7 +2163,7 @@ async function postForm(draft=null){
   try{ const so = await api("/api/social");
     pinProfiles=(so.pn?.accounts||[]).filter(a=>a.publish!==false);
     pinLive=!!so.pn?.standard;
-    Object.keys(PUB).forEach(k=>{ const a = ((so[k]||{}).accounts||[])[0]; if (a) names[k] = a.name; });
+    Object.keys(PUB).forEach(k=>{ const a = ((so[k]||{}).accounts||[]).find(a=>k!=="tt"||a.publish!==false); if (a) names[k] = a.name; });
     names.tg = d.post_channel || names.tg; }catch(e){}
   const ACC = k => (names[k]||"").toString().replace(/^@/,"") || (S.meta.ws_name || "Твой аккаунт");
   const sup = () => d.support[F.ptype] || {};
@@ -2326,13 +2326,16 @@ async function postForm(draft=null){
       const r=await api("/api/post/tiktok");
       if(!ttPanel.isConnected)return;
       creators=r.creators;
+      const handles=creators.map(a=>String(a.creator_username||a.creator_nickname||a.name).replace(/^@/,""));
+      names.tt=handles.join(", @");
       const labels={PUBLIC_TO_EVERYONE:"Все · публично",MUTUAL_FOLLOW_FRIENDS:"Друзья",FOLLOWER_OF_CREATOR:"Подписчики",SELF_ONLY:"Только я"};
       const choices=creators[0].privacy_level_options.filter(v=>creators.every(a=>a.privacy_level_options.includes(v)));
       if(!choices.length)throw Error("У аккаунтов нет общей аудитории");
       privacy.replaceChildren(new Option("Выбери аудиторию",""),...choices.map(v=>new Option(labels[v]||v,v)));
       for(const k of ["comment","duet","stitch"])$("#tt_"+k).disabled=creators.some(a=>a[k+"_disabled"]);
-      ttCheck.textContent=creators.map(a=>(a.creator_nickname||a.name)+(a.max_video_post_duration_sec?" · видео до "+a.max_video_post_duration_sec+" с":"")).join(", ")+(choices.includes("PUBLIC_TO_EVERYONE")?"":" · TikTok не разрешил публичную публикацию");
+      ttCheck.textContent=creators.map((a,i)=>"@"+handles[i]+(a.max_video_post_duration_sec?" · видео до "+a.max_video_post_duration_sec+" с":"")).join(", ")+(choices.includes("PUBLIC_TO_EVERYONE")?"":" · TikTok не разрешил публичную публикацию");
       $("#ttFields").hidden=false;
+      if(F.prevTab==="tt")renderPreview();
     }catch(e){
       if(!ttPanel.isConnected)return;
       creators=[];ttError=e.message;ttCheck.textContent=ttError+" ";
