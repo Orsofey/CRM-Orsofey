@@ -2076,16 +2076,67 @@ async function openExternalContent(code){
   };
 }
 
+async function restoreQueueVideo(file, id){
+  const {token}=await api("/api/upload/start",{name:file.name,size:file.size});
+  for(let offset=0;offset<file.size;){
+    const headers={"Content-Type":"application/octet-stream"};
+    if(S.token)headers.Authorization="Bearer "+S.token;
+    const r=await fetch("/api/upload/chunk?token="+encodeURIComponent(token)+"&offset="+offset,
+      {method:"POST",credentials:"same-origin",headers,body:file.slice(offset,offset+4*1024*1024)});
+    const result=await r.json();
+    if(!r.ok||!(result.got>offset))throw new Error(result.error||"Загрузка прервана");
+    offset=result.got;
+  }
+  await api("/api/upload/finish",{token,restore_post:id});
+}
+
 async function viewPublish(v){
   setTitle("Публикация", "Очередь и ошибки отправки");
   const d = await api("/api/posts?open=1");
   S.pubmeta = d;
+  const missing=d.items.filter(p=>p.missing_video);
   v.innerHTML = `
   <button class="btn big" id="newpost" style="width:100%">＋ Новая публикация</button><section class="section" id="drafts"></section>
+  ${missing.length?`<section class="glass card mt12">
+    <b>Видео без файла · ${missing.length}</b>
+    <p class="hint">Выбери исходники с теми же именами и размерами. Расписание сохранится. Пропущенные отправки можно повторить отдельно.</p>
+    <input hidden multiple type="file" accept="video/*" id="recoverFiles">
+    <button class="btn small ghost" id="recoverPick">Восстановить видео</button>
+    <div role="status" class="hint mt8" id="recoverStatus"></div>
+  </section>`:""}
   <div class="section">${d.items.length ? d.items.map(postCard).join("") : `<div class="glass card empty">В очереди и с ошибками ничего нет</div>`}</div>`;
   v.querySelectorAll("[data-goset]").forEach(el=>el.onclick=e=>{ e.preventDefault(); go("settings"); setTimeout(()=>{ const x=$("#social"); if(x) x.scrollIntoView(); }, 500); });
   drawDrafts();
   $("#newpost").onclick = () => postForm();
+  if(missing.length){
+    const pick=$("#recoverPick"), input=$("#recoverFiles"), status=$("#recoverStatus");
+    pick.onclick=()=>input.click();
+    input.onchange=async()=>{
+      const files=Array.from(input.files), failures=[], jobs=[], seen=new Set();
+      input.value="";
+      for(const f of files){
+        const match=missing.filter(p=>p.missing_video.name===f.name&&p.missing_video.size===f.size);
+        if(match.length!==1||seen.has(match[0].id)){failures.push(f.name+" — нет однозначного совпадения");continue}
+        seen.add(match[0].id);
+        jobs.push([f,match[0].id]);
+      }
+      let count=0;
+      pick.disabled=true;
+      const report=()=>status.textContent="Восстановлено "+count+" из "+files.length;
+      report();
+      async function worker(){
+        while(jobs.length){
+          const [f,id]=jobs.shift();
+          try{await restoreQueueVideo(f,id);count++;report()}
+          catch(e){failures.push(f.name+" — "+e.message)}
+        }
+      }
+      await Promise.all([worker(),worker()]);
+      pick.disabled=false;
+      if(failures.length)status.textContent+=". "+failures.join(" · ");
+      else if(pick.isConnected){toast(status.textContent);await viewPublish(v)}
+    };
+  }
   v.querySelectorAll("[data-post]").forEach(el=>el.onclick=e=>{
     const id=+el.dataset.post;
     if(e.target.closest("[data-remove]"))confirmRemoval(d.items.find(p=>p.id===id));
@@ -2132,6 +2183,7 @@ function postCard(p){
   const ppl = (p.targets||[]).reduce((a,x)=>a+(x.people||0),0);
   return `<div class="glass card postc" data-post="${p.id}">
     <div class="row"><span>${PT_ICON[t]||""}</span><b style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(p.title||p.text.slice(0,60)||"Без названия")}</b><span class="muted" style="font-size:12.5px">${typeName} · ${dateStr(p.publish_at)}</span></div>
+    ${p.missing_video?`<div class="hint mt8">Нет файла · ${esc(p.missing_video.name)} · ${fmt(p.missing_video.size)} байт</div>`:""}
     <div class="row mt8 wrap">${p.targets.map(t=>`<span class="pill ${ST_CLS[t.status]||""}" title="${esc(t.status_name)}">${t.status==="done"?"✓":t.status==="limited"?"🔒":t.status==="error"?"!":t.status==="ready"?"✋":t.status==="edited"?"✎":"…"} ${esc(t.name)}${t.views?` · ${shortNum(t.views)}`:""}${t.subscribed?` · 👥${t.subscribed}`:""}</span>`).join("")}<button class="btn small danger post-delete" data-remove>Удалить</button></div>
     ${S.meta.ws_main&&(ppl||subs)?`<div class="muted mt8" style="font-size:12.5px">👥 с этого поста в бота: <b>${fmt(ppl)}</b>${subs?` · подписались на канал: <b>${fmt(subs)}</b>`:""}</div>`:""}
   </div>`;

@@ -494,6 +494,39 @@ def _safe_name(n, ext: str = ".mp4") -> str:
 
 
 # ------------------------------------------------------------------ чтение
+def missing_video(post):
+    if (post.get("ptype") or "video") != "video" or post.get("deleted_file"):
+        return None
+    files = post_files(post)
+    if len(files) != 1:
+        return None
+    f = files[0]
+    if f.get("path") and not os.path.isfile(f["path"]) and f.get("name") and f.get("size"):
+        return {"name": f["name"], "size": f["size"]}
+
+
+async def restore_video(db, pid, token, name):
+    """Restore only a missing attachment. Never queue or retry a target here."""
+    row = await (await db.execute("SELECT * FROM posts WHERE id=? AND deleted_file=0 AND EXISTS "
+        "(SELECT 1 FROM post_targets WHERE post_id=posts.id AND status IN ('scheduled','error','ready'))",
+        (pid,))).fetchone()
+    post = dict(row) if row else {}
+    expected = missing_video(post)
+    path = media_path(token)
+    if not expected or not path or path.endswith(".part"):
+        raise ValueError("Нет пропавшего видео для восстановления")
+    if name != expected["name"] or os.path.getsize(path) != expected["size"]:
+        raise ValueError("Имя или размер файла не совпадает с оригиналом")
+    items = post_files(post)
+    items[0].update(token=token, path=path)
+    result = await db.execute("UPDATE posts SET file=?,token=?,files=? WHERE id=? AND token IS ? "
+                              "AND deleted_file=0 AND files IS ?",
+                              (path, token, json.dumps(items, ensure_ascii=False), pid, post["token"], post["files"]))
+    await db.commit()
+    if result.rowcount != 1:
+        raise ValueError("Карточка изменилась. Обнови очередь")
+
+
 async def list_posts(db, limit: int = 50, open_only: bool = False) -> list:
     where = ("WHERE EXISTS (SELECT 1 FROM post_targets t WHERE t.post_id=posts.id "
              "AND t.status IN ('error','queued','processing','scheduled','ready'))") if open_only else ""
@@ -502,6 +535,7 @@ async def list_posts(db, limit: int = 50, open_only: bool = False) -> list:
     for p in posts:
         p["ptype"] = p.get("ptype") or "video"
         p["targets"] = await _targets(db, p["id"])
+        p["missing_video"] = missing_video(p)
         p["cover_url"] = file_url({"token": p["cover"], "name": "cover.jpg"}) if p.get("cover") else ""
         p.pop("files", None)
     if open_only:
@@ -1346,17 +1380,15 @@ async def cleanup_media(db, keep_days: int = 3):
         if r["open_"] == 0 and old > keep_days * 86400:
             _remove_files(r)
             await db.execute("UPDATE posts SET deleted_file=1 WHERE id=?", (r["id"],))
-    # брошенные недозагрузки и файлы, из которых так и не сделали публикацию
-    cur = await db.execute("SELECT token, files FROM posts WHERE deleted_file=0")
-    used = set()
-    for token, files in await cur.fetchall():
-        used.add(token)
-        try:
-            used |= {f.get("token") for f in json.loads(files or "[]")}
-        except ValueError:
-            pass
+    # media_dir общая для всех баз, включая неактивные пространства.
+    # Готовые файлы нельзя считать брошенными по отсутствию в одной базе.
     for fn in os.listdir(media_dir()):
+        if not fn.endswith(".part"):
+            continue
         fp = os.path.join(media_dir(), fn)
-        if time.time() - os.path.getmtime(fp) > 86400 and (fn.endswith(".part") or fn.split(".")[0] not in used):
-            os.remove(fp)
+        try:
+            if time.time() - os.path.getmtime(fp) > 86400:
+                os.remove(fp)
+        except FileNotFoundError:
+            pass
     await db.commit()

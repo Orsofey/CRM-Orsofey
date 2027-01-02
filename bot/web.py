@@ -258,7 +258,7 @@ def build_app(db, bot) -> web.Application:
         if size <= 0 or size > cfg.max_upload_mb * 1024 * 1024:
             return web.json_response({"error": f"Файл больше {cfg.max_upload_mb} МБ"}, status=400)
         token, path = publish.new_upload(b.get("name", "video.mp4"))
-        uploads[token] = {"path": path, "size": size, "name": b.get("name", "video.mp4")}
+        uploads[token] = {"ws": _authed(request), "path": path, "size": size, "name": b.get("name", "video.mp4")}
         return web.json_response({"token": token})
 
     @routes.post("/api/upload/chunk")
@@ -266,7 +266,7 @@ def build_app(db, bot) -> web.Application:
         if not _authed(request):
             return web.json_response({"error": "auth"}, status=401)
         u = uploads.get(request.query.get("token", ""))
-        if not u:
+        if not u or u["ws"] != _authed(request):
             return web.json_response({"error": "Загрузка не найдена — начни заново"}, status=404)
         offset = int(request.query.get("offset", "0"))
         have = os.path.getsize(u["path"])
@@ -284,12 +284,18 @@ def build_app(db, bot) -> web.Application:
         b = await request.json()
         token = b.get("token", "")
         u = uploads.get(token)
-        if not u:
+        if not u or u["ws"] != _authed(request):
             return web.json_response({"error": "Загрузка не найдена"}, status=404)
         if os.path.getsize(u["path"]) != u["size"]:
             return web.json_response({"error": "Файл дошёл не целиком — загрузи ещё раз"}, status=400)
         os.rename(u["path"], u["path"][:-5])
         uploads.pop(token, None)
+        if "restore_post" in b:
+            from . import publish
+            try:
+                await publish.restore_video(await workspaces.get_db(u["ws"]), int(b["restore_post"]), token, u["name"])
+            except (TypeError, ValueError) as exc:
+                return web.json_response({"error": str(exc)}, status=409)
         return web.json_response({"token": token, "size": u["size"]})
 
     @routes.get("/telegram/file/{file_id}")
